@@ -1112,3 +1112,5 @@ After a Jetson reboot (15:40; the driver board stays powered, so the servo rail 
 | F5.5 / F6.2 | `pixi.toml` (not in git; backup `pixi.toml.bak-2026-11-28-f5f6-tasks`) | tasks `robot`, `robot-mock`, `pick`, `camera` (= `stereo-camera`), `detector` (`-e detect`). Version compare default vs detect: rclpy 3.3.21, sensor/vision/lifecycle msgs, cv-bridge identical → no solve-group change; lock unchanged |
 
 Full build + `colcon test`: 560 tests, 0 failures. `pixi run check` (read-only): 31 pass, 6 fail (servos 1–5 — rail off; sock model).
+
+**2026-11-28 — one-command bring-up (user request):** `tools/bringup.sh` + pixi tasks `bringup` (real servos), `bringup -- mock`, `bringup-status`, `bringup-stop` (pixi.toml, not in git). Starts camera (system ROS), robot (`robot`/`robot-mock`) and detector (`-e detect`, skipped while `~/models/sock_real.pt` is missing) as detached processes in clean environments, logs in `~/jetank_logs/bringup-<time>/`. tmux is not installed (needs sudo), so no tmux. Tested with `-- mock`: web 200, `/battery` 12.59 V "ok", camera/joint_states/odom/scan topics present; stop leaves no processes and PCA9685 outputs off.
