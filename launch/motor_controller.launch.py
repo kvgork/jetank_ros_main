@@ -2,6 +2,8 @@
 
 import os
 from launch import LaunchDescription
+from launch.actions import ExecuteProcess, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
 from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 
@@ -26,9 +28,32 @@ def generate_launch_description():
         output='screen',
         emulate_tty=True,
         respawn=True,
-        respawn_delay=2.0
+        respawn_delay=0.2
+    )
+
+    # When the node dies (crash / kill -9) force every PCA9685 output off:
+    # ALL_LED_OFF_H (0xFD) bit 4 = full-off. Runs via sh so a missing i2cset
+    # only logs and never fails the launch. Fires on every exit, including
+    # the ones that precede a respawn.
+    all_off = ExecuteProcess(
+        cmd=[
+            'sh', '-c',
+            'command -v i2cset >/dev/null 2>&1 '
+            '&& i2cset -y 7 0x60 0xfd 0x10 '
+            '|| echo "[motor_controller.launch] i2cset unavailable or failed; '
+            'PCA9685 outputs NOT forced off"; true',
+        ],
+        name='pca9685_alloff',
+        output='screen',
+    )
+    all_off_on_exit = RegisterEventHandler(
+        OnProcessExit(
+            target_action=robot_controller_node,
+            on_exit=[all_off],
+        )
     )
 
     return LaunchDescription([
         robot_controller_node,
+        all_off_on_exit,
     ])

@@ -1,0 +1,20 @@
+# Drive every PCA9685 output off at boot (the DC track motors must not run
+# from a stale register state).
+#
+# Install (user step, needs sudo -- not installed automatically):
+#   sudo cp tools/pca9685-alloff.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now pca9685-alloff.service
+#
+# i2cset: bus 7, PCA9685 at 0x60, register 0xFD = ALL_LED_OFF_H, value 0x10 =
+# bit 4 (full-off) for all channels.
+[Unit]
+Description=PCA9685 all outputs off (JeTank motor driver)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/i2cset -y 7 0x60 0xfd 0x10
+
+[Install]
+WantedBy=multi-user.target
