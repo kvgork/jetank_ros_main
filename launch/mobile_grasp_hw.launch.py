@@ -6,7 +6,7 @@ Hardware counterpart of ``mobile_grasp.launch.py`` (which is sim-only). Brings u
 the full pick pipeline on the physical JeTank:
 
   unified (motor+odom + real stereo + IMU + lidar + MoveIt hardware:=serial)
-  + sock detector (real model) + segmentation action server
+  + sock detector (detector_hw.launch.py) + segmentation action server
   + grasp_server + base_approach_node + mobile_grasp_coordinator
   + cmd_vel_bridge (TwistStamped manip -> Twist /cmd_vel for robot_controller)
 
@@ -37,6 +37,9 @@ Args:
   model_path_real (/home/koen/models/sock_real.pt)  real YOLO/TRT model
   confidence      (0.5)    detector confidence
   enable_web_control (false)  browser teleop (own cmd_vel_bridge is used instead)
+  start_detector  (true)   start the detector here (false: separate process)
+
+Hardware tuning values come from jetank_manipulation/config/mobile_grasp_hw.yaml.
 
 """
 
@@ -45,16 +48,9 @@ import os
 from ament_index_python.packages import get_package_share_directory
 
 from jetank_ros_main.sock_detector_autostart import sock_detector_autostart
-from jetank_ros_main.topics import (
-    camera_left_raw,
-    detections_socks,
-    detections_socks_debug,
-)
-
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
-    GroupAction,
     IncludeLaunchDescription,
     TimerAction,
 )
@@ -62,7 +58,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 
-from launch_ros.actions import Node, SetParameter
+from launch_ros.actions import Node
 
 
 def generate_launch_description():
@@ -72,9 +68,10 @@ def generate_launch_description():
     start_detector = LaunchConfiguration("start_detector")
 
     ros_main = get_package_share_directory("jetank_ros_main")
-    detection = get_package_share_directory("jetank_detection")
     manipulation = get_package_share_directory("jetank_manipulation")
     grasp_poses_yaml = os.path.join(manipulation, "config", "grasp_poses.yaml")
+    # Hardware tuning values (F11.2); listed after the shared defaults so they win.
+    hw_tuning_yaml = os.path.join(manipulation, "config", "mobile_grasp_hw.yaml")
 
     not_sim = {"use_sim_time": False}
 
@@ -114,26 +111,21 @@ def generate_launch_description():
         }],
     )
 
-    # --- detector (real model), staggered after the core stack is up.
-    #     Topic names come from the system topic contract (config/topics.yaml);
-    #     the detections/debug topics ride a scoped SetParameter because
-    #     detect_real.launch.py declares no launch args for them. ---
+    # --- detector (real model): the one hardware definition in
+    #     detector_hw.launch.py (shared with `pixi run detector`), staggered
+    #     after the core stack is up. Its own autostart is off: the poll-based
+    #     autostart below stays in this launch either way. ---
     detector = TimerAction(period=12.0, condition=IfCondition(start_detector), actions=[
-        GroupAction([
-            SetParameter(name="detections_topic", value=detections_socks()),
-            SetParameter(name="debug_image_topic", value=detections_socks_debug()),
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(
-                    os.path.join(detection, "launch", "detect_real.launch.py")
-                ),
-                launch_arguments={
-                    "input_image_topic": camera_left_raw(),
-                    "model_path_real": model_path_real,
-                    "continuous": "true",
-                    "confidence": confidence,
-                }.items(),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                os.path.join(ros_main, "launch", "detector_hw.launch.py")
             ),
-        ]),
+            launch_arguments={
+                "model_path_real": model_path_real,
+                "confidence": confidence,
+                "autostart": "false",
+            }.items(),
+        ),
     ])
 
     # --- pipeline nodes (use_sim_time:=false) ---
@@ -145,17 +137,18 @@ def generate_launch_description():
     # /controller_manager/gripper_cmd instead of /gripper_controller/gripper_cmd.
     grasp = Node(package="jetank_manipulation", executable="grasp_server",
                  name="grasp_server",
-                 parameters=[grasp_poses_yaml, not_sim,
+                 parameters=[grasp_poses_yaml, hw_tuning_yaml, not_sim,
                              {"gripper_action": "/controller_manager/gripper_cmd"}],
                  output="screen")
     # base_approach publishes TwistStamped to /cmd_vel_manip (bridged to /cmd_vel),
     # NOT the sim diff_drive_controller topic.
     approach = Node(package="jetank_manipulation", executable="base_approach_node",
                     name="base_approach_node",
-                    parameters=[{"cmd_vel_topic": "/cmd_vel_manip"}, not_sim],
+                    parameters=[hw_tuning_yaml, {"cmd_vel_topic": "/cmd_vel_manip"}, not_sim],
                     output="screen")
     coordinator = Node(package="jetank_manipulation", executable="mobile_grasp_coordinator",
-                       name="mobile_grasp_coordinator", parameters=[not_sim],
+                       name="mobile_grasp_coordinator",
+                       parameters=[hw_tuning_yaml, not_sim],
                        output="screen")
     pipeline = TimerAction(period=16.0, actions=[seg, grasp, approach, coordinator])
 
