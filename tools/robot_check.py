@@ -62,17 +62,20 @@ PRIVATE_DOMAIN = '87'          # stacks this script starts run here, isolated fr
 
 
 def sys_ros(cmd):
-    """Shell line running ``cmd`` under system ROS in a clean environment.
+    """
+    Shell line running ``cmd`` under system ROS in a clean environment.
 
     ``pixi run check`` puts pixi's Python 3.12 first on PATH; sourcing
     /opt/ros/humble on top of it mixes in Python 3.10 modules (rclpy fails to
     import) and the pixi env has no ``ros2 control`` verb. env -i keeps only
     what system ROS needs plus this run's domain and RMW.
     """
-    keep = ' '.join(f'{k}={shlex.quote(ENV[k])}' for k in ('HOME', 'ROS_DOMAIN_ID',
-                                                            'RMW_IMPLEMENTATION') if k in ENV)
+    keys = ('HOME', 'ROS_DOMAIN_ID', 'RMW_IMPLEMENTATION')
+    keep = ' '.join(f'{k}={shlex.quote(ENV[k])}' for k in keys if k in ENV)
     inner = shlex.quote(f'source {SYS_SETUP} && {cmd}')
     return f'env -i PATH=/usr/bin:/bin {keep} bash -c {inner}'
+
+
 SERVO_PORT, SERVO_BAUD, SERVO_IDS = '/dev/ttyTHS1', 1_000_000, [1, 2, 3, 4, 5]
 SERVO_NAMES = {1: 'S1 base', 2: 'S2 shoulder', 3: 'S3 elbow', 4: 'gripper', 5: 'camera tilt'}
 STACK_PROGRAMS = {'robot_controller', 'ros2_control_node', 'move_group', 'web_control_node',
@@ -84,7 +87,11 @@ STACK_PROGRAMS = {'robot_controller', 'ros2_control_node', 'move_group', 'web_co
 # also writes channels 0-3, but the measured current shows nothing is wired to
 # them (they keep their last duty after a stop with the motors drawing idle current).
 MOTOR = {'left': {'pwm': 8, 'fwd': 9, 'rev': 10}, 'right': {'pwm': 13, 'fwd': 12, 'rev': 11}}
-TRACK_WIDTH, MAX_LIN, MAX_ANG = 0.11, 1.0, 2.0   # jetank_motor_control/config/motor_params.yaml
+MOTOR_PARAMS = SRC / 'jetank_motor_control/config/motor_params.yaml'   # what the launch loads
+MOTOR_DEFAULTS = {'track_width': 0.11, 'max_linear_velocity': 1.0,
+                  'max_angular_velocity': 2.0, 'max_duty': 1.0}
+PWM_LSB = 16 / 4096          # one chip byte step: PWM count = byte * 16 of 4096
+SPIN_MIN_DUTY = 0.2          # below this the tracks may not overcome friction
 
 RESULTS = []
 STARTED = []          # Popen objects this run started; only these are ever stopped
@@ -723,22 +730,80 @@ def check_motion(args):
         record('5a.2', 'base', 'DC motor test', 'SKIP', 'not confirmed')
 
 
-def expected_duty(lin, ang):
-    """Per-motor (signed) command as robot_controller computes it, and the PWM duty it writes."""
-    left, right = lin - ang * TRACK_WIDTH / 2, lin + ang * TRACK_WIDTH / 2
-    scale = max(abs(left), abs(right)) / MAX_LIN
-    if scale > 1:
-        left, right = left / scale, right / scale
-    duty = {s: int(255 * min(1.0, abs(v) / MAX_LIN)) * 16 / 4096
-            for s, v in (('left', left), ('right', right))}
-    sign = {'left': left, 'right': right}
-    return duty, sign
+def load_motor_params(path=None):
+    """Return track_width, max speeds and max_duty from motor_params.yaml (defaults if absent)."""
+    out = dict(MOTOR_DEFAULTS)
+    try:
+        text = Path(path or MOTOR_PARAMS).read_text()
+    except OSError:
+        return out
+    try:
+        import yaml
+        found = yaml.safe_load(text)['robot_controller']['ros__parameters']
+    except Exception:  # noqa: BLE001 - no yaml lib or odd layout: scan "key: number" lines
+        found = {}
+        for m in re.finditer(r'^\s*(\w+):\s*([-+0-9.eE]+)\s*(?:#.*)?$', text, re.M):
+            found[m.group(1)] = m.group(2)
+    for key in out:
+        try:
+            out[key] = float(found[key])
+        except (KeyError, TypeError, ValueError):
+            pass
+    return out
 
 
-def motor_case(name, lin, ang):
-    """Drive one cmd_vel case through robot_controller and judge PWM, direction, current, stop."""
+def expected_odom(lin, ang, seconds, params):
+    """Return (min distance m, min |yaw| rad): half of the clamped command x duration."""
+    lin = max(-params['max_linear_velocity'], min(params['max_linear_velocity'], lin))
+    ang = max(-params['max_angular_velocity'], min(params['max_angular_velocity'], ang))
+    return abs(lin) * seconds / 2, abs(ang) * seconds / 2
+
+
+def duty_byte(duty):
+    """Chip byte the driver writes for a signed duty: int(255 * |duty|)."""
+    return int(255 * min(1.0, abs(duty)))
+
+
+def pick_applied(samples, t):
+    """Return the applied_duty sample [t, left, right, mode, kick] in effect at time ``t``."""
+    best = None
+    for smp in samples or []:
+        if smp[0] <= t:
+            best = smp
+    return best
+
+
+def steady_applied(samples):
+    """Return the last applied_duty sample without a breakaway kick (else the last one)."""
+    calm = [smp for smp in samples or [] if not smp[4]]
+    return (calm or samples or [None])[-1]
+
+
+def compare_driver(snap, applied):
+    """List the PCA9685 readback mismatches against the node's applied duty (+-1 LSB)."""
+    problems = []
+    for side, duty in (('left', applied[1]), ('right', applied[2])):
+        byte = duty_byte(duty)
+        want = 'off' if byte == 0 else 'fwd' if duty > 0 else 'rev'
+        got = motor_direction(snap, side)
+        if got != want:
+            problems.append(f'{side} direction {got}, expected {want}')
+        pwm = snap[f'{side}_pwm']
+        if abs(pwm - byte * PWM_LSB) > PWM_LSB * 1.01:
+            problems.append(f'{side} PWM {pwm:.1%}, node reports {abs(duty):.1%} '
+                            f'(chip {byte * PWM_LSB:.1%})')
+    return problems
+
+
+def motor_case(name, lin, ang, params):
+    """
+    Drive one cmd_vel case through robot_controller and judge PWM, direction, current, stop.
+
+    Returns the node's steady applied duty [t, left, right, mode, kick], or None.
+    """
+    seconds = 1.5
     cmd = [PIXI, 'run', '-q', 'python', str(HERE / 'robot_check_ros.py'), 'pubtest',
-           str(lin), str(ang), '1.5']
+           str(lin), str(ang), str(seconds)]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          env=ENV, cwd=WS, start_new_session=True)
     snaps, result = {'before': motor_snapshot()}, {}
@@ -760,17 +825,17 @@ def motor_case(name, lin, ang):
             os.killpg(p.pid, signal.SIGINT)
     if 'during' not in snaps or 'watchdog' not in snaps:
         record('5a.2', 'base', f'motors: {name}', 'FAIL', result.get('error', 'no drive markers'))
-        return
-    duty, sign = expected_duty(lin, ang)
+        return None
+    samples = result.get('applied', [])
     during, after = snaps['during'], snaps['watchdog']
-    problems = []
-    for side in MOTOR:
-        want = 'fwd' if sign[side] > 0 else 'rev' if sign[side] < 0 else 'off'
-        got = motor_direction(during, side)
-        if got != want:
-            problems.append(f'{side} direction {got}, expected {want}')
-        if abs(during[f'{side}_pwm'] - duty[side]) > 0.02:
-            problems.append(f"{side} PWM {during[f'{side}_pwm']:.0%}, expected {duty[side]:.0%}")
+    at_snap = pick_applied(samples, 0.8)
+    steady = steady_applied(samples)
+    if at_snap is None or steady is None:
+        problems = ['no /robot_controller/applied_duty reports during the burst']
+        duty = {}
+    else:
+        problems = compare_driver(during, at_snap)
+        duty = {'left': abs(steady[1]), 'right': abs(steady[2])}
     record('5a.2', 'base', f'motors: {name} — driver outputs', 'FAIL' if problems else 'PASS',
            '; '.join(problems) or f"left {motor_direction(during, 'left')} "
            f"{during['left_pwm']:.0%}, right {motor_direction(during, 'right')} "
@@ -778,7 +843,7 @@ def motor_case(name, lin, ang):
     idle = snaps['before']['shunt_mV']
     peak = max(during['shunt_mV'], snaps.get('end', during)['shunt_mV'])
     rise = peak - idle
-    low_duty = max(duty.values()) < 0.2
+    low_duty = bool(duty) and max(duty.values()) < SPIN_MIN_DUTY
     record('5a.2', 'base', f'motors: {name} — current drawn',
            'PASS' if rise >= 1.0 else 'WARN',
            f'+{rise:.1f} mV on the shunt (idle {idle:.1f} mV)'
@@ -791,15 +856,19 @@ def motor_case(name, lin, ang):
            ('outputs off' if stopped else 'outputs still on')
            + (', current back to idle' if back else f", current still {after['shunt_mV']:.1f} mV"),
            'outputs off and idle current 2 s after the last command')
+    min_dist, min_yaw = expected_odom(lin, ang, seconds, params)
     if ang == 0:
         dist = result.get('distance', 0)
-        record('5a.5', 'base', f'odometry integrates {name}', 'PASS' if dist > 0.3 else 'FAIL',
-               f'{dist:.2f} m (open-loop, from the command)', '> 0.3 m')
+        record('5a.5', 'base', f'odometry integrates {name}',
+               'PASS' if dist > min_dist else 'FAIL',
+               f'{dist:.2f} m (open-loop, from the command)', f'> {min_dist:.2f} m')
     else:
         yaw = result.get('yaw_change', 0)
-        ok = yaw * ang > 0 and abs(yaw) > 1.0
+        ok = yaw * ang > 0 and abs(yaw) > min_yaw
         record('5a.5', 'base', f'odometry integrates {name}', 'PASS' if ok else 'FAIL',
-               f'{yaw:+.2f} rad (open-loop, from the command)', '|yaw| > 1.0 rad, same sign')
+               f'{yaw:+.2f} rad (open-loop, from the command)',
+               f'|yaw| > {min_yaw:.2f} rad, same sign')
+    return steady
 
 
 def motor_test():
@@ -809,16 +878,20 @@ def motor_test():
     except (ImportError, OSError) as e:
         record('5a.2', 'base', 'DC motor test', 'SKIP', f'cannot read PCA9685/INA219: {e}')
         return
+    params = load_motor_params()
+    max_ang = params['max_angular_velocity']
+    applied = {}
     for name, lin, ang in (('forward', 0.4, 0.0), ('backward', -0.4, 0.0),
-                           ('turn left', 0.0, MAX_ANG), ('turn right', 0.0, -MAX_ANG)):
-        motor_case(name, lin, ang)
+                           ('turn left', 0.0, max_ang), ('turn right', 0.0, -max_ang)):
+        applied[name] = motor_case(name, lin, ang, params)
         time.sleep(1.0)
-    _, sign = expected_duty(0.0, MAX_ANG)
-    spin = abs(sign['left']) / MAX_LIN
-    if spin < 0.2:
-        record('5a.2', 'base', 'spin-in-place strength', 'WARN',
-               f'max_angular_velocity {MAX_ANG} × track {TRACK_WIDTH} m gives only {spin:.0%} '
-               'duty per track', '≥ 20 % so the tracks overcome friction')
+    spin_applied = applied['turn left']
+    if spin_applied is not None:
+        spin = max(abs(spin_applied[1]), abs(spin_applied[2]))
+        if spin < SPIN_MIN_DUTY:
+            record('5a.2', 'base', 'spin-in-place strength', 'WARN',
+                   f'the node applied only {spin:.0%} duty per track at max_angular_velocity '
+                   f'{max_ang}', f'≥ {SPIN_MIN_DUTY:.0%} so the tracks overcome friction')
     record('5a.2', 'base', 'track directions', 'INFO',
            'check by eye: forward, backward, then left and right spins')
 

@@ -219,9 +219,12 @@ def pubtest(lin, ang, seconds):
 
     robot_check.py samples the motor PWM channels and battery current at each
     marker (START, END, WATCHDOG, ZERO); this function only drives and reports
-    how far the open-loop odometry moved.
+    how far the open-loop odometry moved. It also records every
+    /robot_controller/applied_duty report as [seconds since START, left, right,
+    mode, kick]; robot_check.py compares the PCA9685 readback against it.
     """
     from geometry_msgs.msg import Twist
+    from std_msgs.msg import Float32MultiArray
     from nav_msgs.msg import Odometry
     node = rclpy.create_node('robot_check_pubtest')
     pub = node.create_publisher(Twist, '/cmd_vel', 10)
@@ -232,6 +235,13 @@ def pubtest(lin, ang, seconds):
         odom.update(x=m.pose.pose.position.x, y=m.pose.pose.position.y,
                     yaw=math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
     node.create_subscription(Odometry, '/odom', on_odom, 10)
+    applied = []
+    t0 = [None]
+
+    def on_applied(m):
+        if t0[0] is not None and len(m.data) >= 4:
+            applied.append([time.monotonic() - t0[0]] + [float(v) for v in m.data[:4]])
+    node.create_subscription(Float32MultiArray, '/robot_controller/applied_duty', on_applied, 50)
     end = time.monotonic() + 5.0
     while time.monotonic() < end and (not odom or node.count_subscribers('/cmd_vel') == 0):
         rclpy.spin_once(node, timeout_sec=0.05)
@@ -242,11 +252,13 @@ def pubtest(lin, ang, seconds):
     msg = Twist()
     msg.linear.x, msg.angular.z = lin, ang
     print('MARK START', flush=True)
-    end = time.monotonic() + seconds
+    t0[0] = time.monotonic()
+    end = t0[0] + seconds
     while time.monotonic() < end:
         pub.publish(msg)
         rclpy.spin_once(node, timeout_sec=0.05)
     moved = dict(odom)
+    burst = [smp for smp in applied if smp[0] <= seconds]
     print('MARK END', flush=True)
     end = time.monotonic() + 2.0
     while time.monotonic() < end:
@@ -258,7 +270,7 @@ def pubtest(lin, ang, seconds):
     node.destroy_node()
     dyaw = math.atan2(math.sin(moved['yaw'] - start['yaw']), math.cos(moved['yaw'] - start['yaw']))
     return {'ok': True, 'distance': math.hypot(moved['x'] - start['x'], moved['y'] - start['y']),
-            'yaw_change': dyaw}
+            'yaw_change': dyaw, 'applied': burst}
 
 
 def main():
