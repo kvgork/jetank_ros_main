@@ -1359,3 +1359,18 @@ Branch `fix/real-robot-bringup-2026-11` in every changed repository; nothing pus
 `pixi run check` (read-only, mock servos) after all commits: 31 pass, 6 fail (servos 1–5: rail 4.3 V, only servo 2 answers — F0; sock model missing — F10), 2 warn (B3, 9.4). 3a.2 3 active, 6.4 30 Hz, mock grasp 13.2 s, row 5.0 outputs off after the stack stopped.
 
 Residual from the reviews: no fake-bus test of the driver's activate/read/write ordering; the torque read-back and the fault latch are compile-verified only; supervisor switch on an UNCONFIGURED component unverified on controller_manager 2.54.
+
+## Deferred edge-case verification (user decision 2026-11-28: function first)
+
+The user wants the robot functioning first; the edge-case checks below are deferred, not dropped. Run them before any roaming phase (F4 floor, F7, F8, F11, F12).
+
+| Ref | Check | How |
+|-----|-------|-----|
+| F-1.1 | Ctrl-C while the tracks drive stops them | motor_controller on domain 87 + `ros2 topic pub -r 10 /cmd_vel … x: 0.4`, Ctrl-C the launch → stop; `check --no-ros` row 5.0 PASS |
+| F-1.2 | `kill -9` of robot_controller turns outputs off | `pkill -9 -f robot_controller` mid-burst → stop, `pca9685_alloff` in the log |
+| F-1.3 | NaN command does not move the tracks | `ros2 topic pub --once /cmd_vel … {linear: {x: .nan}}` → no motion, warning |
+| F-1.2 | Boot-time all-off service | `sudo` install of `tools/pca9685-alloff.service` |
+| F0.2–F0.10 | Servo-rail root cause | dead-state meter readings before a power cycle, stall reproduction, 5-min hold, 30-min soak (`servo_probe.py`) |
+| F2 | Negative control for the new 5a.3 row; 12/12 watchdog runs | after F2.4 |
+| F3 | Loss test (unplug servo bus → fault, e-stop, controllers inactive, no jump after relaunch), pull test, 60 s hold on a sock, `/joint_states` 50 Hz | after F0 |
+| F3.0 | Register dump + servo-5 torque/goal experiment | `servo_probe.py --dump` |
