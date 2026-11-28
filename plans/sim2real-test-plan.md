@@ -1374,3 +1374,7 @@ The user wants the robot functioning first; the edge-case checks below are defer
 | F2 | Negative control for the new 5a.3 row; 12/12 watchdog runs | after F2.4 |
 | F3 | Loss test (unplug servo bus → fault, e-stop, controllers inactive, no jump after relaunch), pull test, 60 s hold on a sock, `/joint_states` 50 Hz | after F0 |
 | F3.0 | Register dump + servo-5 torque/goal experiment | `servo_probe.py --dump` |
+
+## Servo status — 2026-11-28 15:42 (servos DOWN, work continues without them)
+
+After a Jetson reboot (15:40; the driver board stays powered, so the servo rail was not power-cycled): `servo_probe.py --watch` → 0/5 servos answer, pack 12.59 V, shunt ≈ 0 mV (the servo rail draws nothing). Earlier the same day servo 2 answered intermittently at exactly 4.3 V — most likely back-fed through the 5 V data line, not a sagging rail. Conclusion: the servo rail is OFF (SY8286 buck, its enable, a fuse/switch, or the servo power cable). Not fixed yet; next physical step: full power-off with the main switch, then a meter on servo VCC–GND. Phases that need the servos (F0 exit, F3 hardware verify and calibration, F5 arm verify, F11, F12) wait; everything else continues.
