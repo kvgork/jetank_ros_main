@@ -1098,3 +1098,17 @@ Moved to `robustness-followup-plan.md` (2026-11-28).
 ## Servo status — 2026-11-28 15:42 (servos DOWN, work continues without them)
 
 After a Jetson reboot (15:40; the driver board stays powered, so the servo rail was not power-cycled): `servo_probe.py --watch` → 0/5 servos answer, pack 12.59 V, shunt ≈ 0 mV (the servo rail draws nothing). Earlier the same day servo 2 answered intermittently at exactly 4.3 V — most likely back-fed through the 5 V data line, not a sagging rail. Conclusion: the servo rail is OFF (SY8286 buck, its enable, a fuse/switch, or the servo power cable). Not fixed yet; next physical step: full power-off with the main switch, then a meter on servo VCC–GND. Phases that need the servos (F0 exit, F3 hardware verify and calibration, F5 arm verify, F11, F12) wait; everything else continues.
+
+## Implementation log — 2026-11-28 (functional wave 1, no motion)
+
+| Item | Commit | Result |
+|------|--------|--------|
+| F5.3 battery readout | motor_control 3d6383b, web_control c82bbdf | `/battery_state` 12.588 V vs check row 0.5 12.59 V (agree); web badge via `GET /battery`, polled 2 s. Not yet seen in a browser |
+| F5.2 map_name | web_control c82bbdf | reaches the web node through `unified` by launch-argument inheritance — confirm in F7 that the saved map is `~/maps/jetank_map` |
+| F5.1 / F6.1 / F6.5 / F11.3 | ros_main 131a0a8 | `robot_hw.launch.py`, `tools/camera_sys.sh`, `detector_hw.launch.py`; `--show-args` parse OK; nothing launched |
+| F6.3 | detection 978ff8a | `input_compressed` (19 tests) |
+| F11.2 | manipulation 367dc07 | `mobile_grasp_hw.yaml` at today's defaults |
+| F2.4 (minimal) | ros_main 1b3965b | limits from `motor_params.yaml`, readback vs applied_duty; 8 helper tests; needs a `--motion` run to exercise |
+| F5.5 / F6.2 | `pixi.toml` (not in git; backup `pixi.toml.bak-2026-11-28-f5f6-tasks`) | tasks `robot`, `robot-mock`, `pick`, `camera` (= `stereo-camera`), `detector` (`-e detect`). Version compare default vs detect: rclpy 3.3.21, sensor/vision/lifecycle msgs, cv-bridge identical → no solve-group change; lock unchanged |
+
+Full build + `colcon test`: 560 tests, 0 failures. `pixi run check` (read-only): 31 pass, 6 fail (servos 1–5 — rail off; sock model).
