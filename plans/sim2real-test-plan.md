@@ -552,16 +552,18 @@ Today no single launch gives "web UI + base + arm on real servos + grasp server"
 |------|---------|-------|--------|
 | F5.1 | jetank_ros_main | new `launch/robot_hw.launch.py` | `unified` with `hardware:=serial`, `enable_moveit:=true`, `enable_perception:=false`, `enable_web_control:=true`, `enable_navigation:=false` + `grasp_server` with `grasp_poses.yaml`, `use_sim_time:=false`, `gripper_action:=/controller_manager/gripper_cmd`. Arguments: `hardware` (default `serial`; `mock` for dry runs and for F7 / F8), `enable_lidar`, `enable_imu` |
 | F5.2 | jetank_web_control | `launch/web_control.launch.py` | New argument `map_name` (default `jetank_map`) → node parameter `sim_map_name` when `sim:=false`, so the real robot saves `~/maps/jetank_map.yaml` instead of `sim_map` |
+| F5.3 | jetank_motor_control, jetank_web_control | `src/motor/robot_controller.cpp`, new `include/jetank_motor_control/ina219.hpp`, `test/test_ina219.cpp`, `package.xml`/`CMakeLists.txt` (`sensor_msgs`); `jetank_web_control/web_control_node.py`, `static/app.js`, `static/index.html` | **Battery readout in the web UI (user request 2026-11-28).** `robot_controller` (already on I2C bus 7) reads the INA219 at 0x41 once per second: bus voltage reg 0x02 (>>3 × 4 mV) and shunt reg 0x01 (× 10 µV) with a single combined read per register on its own file descriptor, median of a few samples, never writing the INA219 config. A value outside 6–13.5 V or a read error is published as unknown (NaN), never as low. Publishes `sensor_msgs/BatteryState` on `/battery_state` (`voltage`, `present`; current/percentage NaN). The web node subscribes and shows the pack voltage in the status bar, coloured as a display only: green ≥ 11.4 V, amber 10.5–11.4 V, red < 10.5 V, grey when unknown. **No automatic stop** — the battery stop policy is in the follow-up plan |
 | F5.5 | workspace | `pixi.toml` (backup of `pixi.toml` and `pixi.lock` first) | Tasks `robot` = `ros2 launch jetank_ros_main robot_hw.launch.py`, `robot-mock` = the same with `hardware:=mock`, `pick` = `ros2 launch jetank_ros_main mobile_grasp_hw.launch.py start_detector:=false` |
 
 Web arm control stays the Grab button (`/grasp_object`), decided D5. On hardware web teleop and Nav2 both publish `/cmd_vel` (test 12.5): do not use the joystick while Nav2 drives.
 
 - **Verify (mock; the servos are mocked but the tracks are live, so off the ground; user at tty):** `pixi run robot-mock` → three controllers active; `curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' localhost:8080/grab` → 200 and the mock arm runs the preset grasp.
+- **Verify battery readout:** `pixi run check --no-ros` row 0.5 and `ros2 topic echo --once /battery_state` agree within 0.05 V; the web status bar shows the same value; gtest `test_ina219` (decode, out-of-range → NaN) passes.
 - **Verify (it works) = definition of done 2 (floor, F0 and F3 passed):** `pixi run robot` in tmux, open `http://<jetson-ip>:8080`: the joystick drives and turns the base, releasing it stops the base (13.3), and Grab moves the real arm (13.6).
 - **Rollback:** delete `robot_hw.launch.py`, `git revert` the commits, restore `pixi.toml` from the backup.
 - **User needed:** for the verify. **Needs servos:** only for Grab on the real arm.
 
-The web Stop button, the arbitration between teleop and Nav2, the grasp cancel and the battery reader are in the follow-up plan.
+The web Stop button, the arbitration between teleop and Nav2, the grasp cancel and the automatic battery stop are in the follow-up plan.
 
 ---
 
@@ -836,6 +838,19 @@ execution_shape:
       depends_on: []
       owns_files:
         - src/jetank_manipulation/config/mobile_grasp_hw.yaml
+    - id: battery-readout
+      phase: F5.3
+      assignee: implementation-executor
+      depends_on: []
+      owns_files:
+        - src/jetank_motor_control/src/motor/robot_controller.cpp
+        - src/jetank_motor_control/include/jetank_motor_control/ina219.hpp
+        - src/jetank_motor_control/test/test_ina219.cpp
+        - src/jetank_motor_control/package.xml
+        - src/jetank_motor_control/CMakeLists.txt
+        - src/jetank_web_control/jetank_web_control/web_control_node.py
+        - src/jetank_web_control/static/app.js
+        - src/jetank_web_control/static/index.html
     - id: workspace-env
       # every `pixi install` / pixi.toml / pixi.lock edit holds BOTH mutexes
       phase: [F5.5, F6.2, F6.7]
@@ -905,7 +920,7 @@ execution_shape:
         - src/jetank_ros_main/jetank.repos
   waves:
     # wave 1: servo-power is the user's hardware work; the code units write in parallel, builds serialised by the mutex
-    - [servo-power, checker-minimal, ros-main-launch, web-control, detection-input, manipulation-hw]
+    - [servo-power, checker-minimal, ros-main-launch, web-control, detection-input, manipulation-hw, battery-readout]
     - [workspace-env, gripper-calibration, base-calibration]          # wave 2
     - [web-drive-verify, sock-model]                                   # wave 3: definition of done 2
     - [map]                                                            # wave 4
