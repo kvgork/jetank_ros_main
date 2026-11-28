@@ -41,6 +41,7 @@ import grp
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -58,6 +59,20 @@ ENV = dict(os.environ, ROS_DOMAIN_ID=os.environ.get('ROS_DOMAIN_ID', '42'),
            RMW_IMPLEMENTATION=os.environ.get('RMW_IMPLEMENTATION', 'rmw_fastrtps_cpp'))
 ANSI = re.compile(r'\x1b\[[0-9;]*m')     # terminal colour codes in tool output
 PRIVATE_DOMAIN = '87'          # stacks this script starts run here, isolated from the network
+
+
+def sys_ros(cmd):
+    """Shell line running ``cmd`` under system ROS in a clean environment.
+
+    ``pixi run check`` puts pixi's Python 3.12 first on PATH; sourcing
+    /opt/ros/humble on top of it mixes in Python 3.10 modules (rclpy fails to
+    import) and the pixi env has no ``ros2 control`` verb. env -i keeps only
+    what system ROS needs plus this run's domain and RMW.
+    """
+    keep = ' '.join(f'{k}={shlex.quote(ENV[k])}' for k in ('HOME', 'ROS_DOMAIN_ID',
+                                                            'RMW_IMPLEMENTATION') if k in ENV)
+    inner = shlex.quote(f'source {SYS_SETUP} && {cmd}')
+    return f'env -i PATH=/usr/bin:/bin {keep} bash -c {inner}'
 SERVO_PORT, SERVO_BAUD, SERVO_IDS = '/dev/ttyTHS1', 1_000_000, [1, 2, 3, 4, 5]
 SERVO_NAMES = {1: 'S1 base', 2: 'S2 shoulder', 3: 'S3 elbow', 4: 'gripper', 5: 'camera tilt'}
 STACK_PROGRAMS = {'robot_controller', 'ros2_control_node', 'move_group', 'web_control_node',
@@ -555,7 +570,7 @@ def check_ros(args, logdir):
         time.sleep(4)   # IMU/lidar/web settle
 
     measure_topics()
-    rc, out = run([PIXI, 'run', '-q', 'ros2', 'control', 'list_controllers'], timeout=60)
+    rc, out = run(sys_ros('ros2 control list_controllers'), timeout=60, shell=True)
     active = len(re.findall(r'\bactive\b', out))
     record('3a.2', 'arm', 'controllers active', 'PASS' if active >= 3 else 'FAIL',
            f'{active} active', '3')
@@ -613,8 +628,7 @@ def check_camera(logdir):
                'started' if ok else 'failed to start (see camera.log)')
     probe = SRC / 'jetank_perception/scripts/topic_rate_probe.py'
     for kind in ('disparity', 'points'):
-        rc, out = run(f'source {SYS_SETUP} && python3 {probe} {kind} reliable 8',
-                      shell=True, timeout=60)
+        rc, out = run(sys_ros(f'python3 {probe} {kind} reliable 8'), shell=True, timeout=60)
         mm = re.search(r'hz=([\d.]+) lat_p50_ms=(\d+)', out)
         hz, lat = (float(mm.group(1)), int(mm.group(2))) if mm else (0.0, -1)
         record('6.4', 'camera', f'{kind} rate (probe)', 'PASS' if hz >= 20 else 'FAIL',
