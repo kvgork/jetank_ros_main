@@ -1114,3 +1114,8 @@ After a Jetson reboot (15:40; the driver board stays powered, so the servo rail 
 Full build + `colcon test`: 560 tests, 0 failures. `pixi run check` (read-only): 31 pass, 6 fail (servos 1–5 — rail off; sock model).
 
 **2026-11-28 — one-command bring-up (user request):** `tools/bringup.sh` + pixi tasks `bringup` (real servos), `bringup -- mock`, `bringup-status`, `bringup-stop` (pixi.toml, not in git). Starts camera (system ROS), robot (`robot`/`robot-mock`) and detector (`-e detect`, skipped while `~/models/sock_real.pt` is missing) as detached processes in clean environments, logs in `~/jetank_logs/bringup-<time>/`. tmux is not installed (needs sudo), so no tmux. Tested with `-- mock`: web 200, `/battery` 12.59 V "ok", camera/joint_states/odom/scan topics present; stop leaves no processes and PCA9685 outputs off.
+
+**2026-11-28 — base drives and turns from the web UI (Wi-Fi 192.168.1.16):**
+- Web D-pad never drove on desktop (keyboard handler zeroed it every 100 ms) — fixed (web_control).
+- Only the left track ran at the web default (slider 50 % → 25 % duty); the right track needs more (the 11-25 check used 40 %), and turning in place got 5.5 % duty. First-guess F4 values in `motor_params.yaml`: `duty_intercept_straight` 0.3, `duty_intercept_spin` 0.5, `max_duty` 0.8 → forward, back and turning work. Refine in F4 (measure start duties and speeds).
+- Channel 0–3 drive restored as before F2.1b (last known-good pattern); whether channels 0–3 are wired is unverified — the 10-11 "not wired" note may be wrong after the rebuild.
