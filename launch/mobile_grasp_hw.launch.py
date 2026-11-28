@@ -59,6 +59,7 @@ from launch.actions import (
     TimerAction,
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 
 from launch_ros.actions import Node, SetParameter
@@ -68,6 +69,7 @@ def generate_launch_description():
     model_path_real = LaunchConfiguration("model_path_real")
     confidence = LaunchConfiguration("confidence")
     enable_web_control = LaunchConfiguration("enable_web_control")
+    start_detector = LaunchConfiguration("start_detector")
 
     ros_main = get_package_share_directory("jetank_ros_main")
     detection = get_package_share_directory("jetank_detection")
@@ -87,6 +89,9 @@ def generate_launch_description():
             "hardware": "serial",       # JetankSerialHardware (real Feetech servos)
             "enable_moveit": "true",
             "enable_navigation": "false",
+            # The stereo camera runs under system ROS (install_sys); the pixi
+            # build has no GStreamer, so unified must not start a second one.
+            "enable_perception": "false",
             "enable_web_control": enable_web_control,
         }.items(),
     )
@@ -113,7 +118,7 @@ def generate_launch_description():
     #     Topic names come from the system topic contract (config/topics.yaml);
     #     the detections/debug topics ride a scoped SetParameter because
     #     detect_real.launch.py declares no launch args for them. ---
-    detector = TimerAction(period=12.0, actions=[
+    detector = TimerAction(period=12.0, condition=IfCondition(start_detector), actions=[
         GroupAction([
             SetParameter(name="detections_topic", value=detections_socks()),
             SetParameter(name="debug_image_topic", value=detections_socks_debug()),
@@ -165,5 +170,9 @@ def generate_launch_description():
                               default_value="/home/koen/models/sock_real.pt"),
         DeclareLaunchArgument("confidence", default_value="0.5"),
         DeclareLaunchArgument("enable_web_control", default_value="false"),
+        DeclareLaunchArgument(
+            "start_detector", default_value="true",
+            description="Start the sock detector here; false when it runs as its own "
+                        "process. Its lifecycle autostart stays in this launch either way."),
         unified, cmd_vel_bridge, detector, pipeline, detector_autostart,
     ])
