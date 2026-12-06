@@ -687,7 +687,7 @@ The fixes for the known mission defects and the 5-mission acceptance block are i
 
 ### F13 — IMU frame (B7)
 
-Moved to the follow-up plan: nothing consumes the IMU today, and check row 9.4 is a WARN, not a FAIL.
+Moved to the follow-up plan: check row 9.4 is a WARN, not a FAIL. Since 2026-12-06 `robot_controller` consumes `/imu/data_raw` for odometry yaw (gravity projection, so the wrong URDF `imu_link` orientation does not matter for it).
 
 ---
 
@@ -1125,3 +1125,16 @@ Full build + `colcon test`: 560 tests, 0 failures. `pixi run check` (read-only):
 **2026-11-29 — robot NOT mobile (power issues).** Driving works on the bench, but the robot cannot run untethered yet. Blocks F4 floor calibration, F7 mapping, F8 Nav2, F11 approach and F12. The servo rail is also still off (F0). Work continues on stationary items: F6 detector runtime check, F9 dataset capture with the robot standing still, F10 training, F0 power diagnosis on the bench, sim runs on the workstation.
 
 **2026-11-29 — F6.7 detector runtime (D7):** stand-in model `/tmp/yolo11n.pt`, `pixi run camera` + `pixi run -e detect detector` (domain 86): camera 30.1 Hz compressed, **detections 2.27 Hz on CPU**, latency ≈ 435 ms, detector ≈ 275 % CPU. GPU not used: the detect env's torch 2.14.0+cu130 needs a CUDA 13 driver, the Jetson has 12.6 ("NVIDIA driver too old"). Meets the ≥ 2 Hz gate barely; a Jetson torch build (CUDA 12.6) would use the GPU — decision D7 still open. Fixed on the way: `scripts/pixi-activate.sh` (not in git, backup `.bak-2026-11-29`) sourced install/setup.bash in every env, which pulled the default env's python/numpy into `-e detect` (numpy import failed); non-default envs now source only install/local_setup.bash. Log noise: ultralytics warns "'half' is deprecated" every frame.
+
+## Implementation log — 2026-12-06 (IMU yaw odometry, SLAM loop closure + tuning, charging indicator; no motion)
+
+Cause of the map shift during the first real mapping run: open-loop odometry (commanded twist; with the 0.3/0.5 duty intercepts real rotation differs strongly from commanded; map→odom correction jumped ~1.5 m in 4 s) **and** `link_scan_maximum_distance` 10 / `loop_search_maximum_distance` 15, which disable near-chain linking and loop closure in rooms. Plan: `plans/slam-drift-imu-yaw-plan.md` (full lane: critic ×2, 4-reviewer panel, grill review APPROVE, verification 11/11).
+
+- **IMU yaw** (`jetank_motor_control`): new `odom_yaw.hpp`; yaw rate = (gyro − bias) · up, `up` learned from the accelerometer while stationary (chip −Y is up, ~5° tilt). Bias calibrated from a quiet 1 s window (std < 0.01 rad/s; measured noise 0.0028), EMA while still, zero-velocity hold while stationary, swap-on-accept recovery, stale (0.2 s) → commanded fallback. Params `use_imu_yaw` (true), `imu_topic`, `imu_stale_timeout`. IMU measured: 100 Hz.
+- **Battery current / charge state**: `/battery_state.current` from the INA219 shunt, `power_supply_status` debounced (3 s). `ina219_charge_sign: 0` → status UNKNOWN until the plug-in test.
+- **SLAM** (`slam_toolbox.yaml`, shared with sim): link 1.5 m, loop search 3 m, loop window 8 m, scan buffer 20, link match 0.2, scan window 0.7 m, distance penalty 1.0, travel 0.05 m.
+- **Web**: `/battery` has `"charging"` (true/false/null); ⚡ badge shown only when true.
+- Fixed on the way: pep257 docstring in `scan_sector_filter.py` (5 lint failures from 00bcf11).
+- Tests: motor_control 179 (0 failures; odom_yaw 21, ina219 7), navigation 18 (0), web_control 143 (0).
+- **Open (user):** restart bring-up; hardware checks 1–8 in the plan (calibration log, 90° hand rotation, staged first drive, mapping run with bag, bias stability, plug-in test, sim mapping run). Rollback: `use_imu_yaw: false`; binary copy `.agent-state/20261206-134239-slam-imu-yaw/scratch/robot_controller.pre-join`.
+- Known limitation: the IMU rides the arm chain → mobile-grasp with `use_imu_yaw: false` until the follow-up (robustness plan §9).

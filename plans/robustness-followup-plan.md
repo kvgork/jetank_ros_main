@@ -528,13 +528,13 @@ binds 0.0.0.0 today).
 
 ## 9. IMU frame
 
-**Code that already exists:** none. Nothing consumes `/imu/data_raw` today; row
+**Code that already exists:** none. `robot_controller` consumes `/imu/data_raw` for odometry yaw since 2026-12-06; row
 9.4 is a WARN, not a FAIL, so the functional plan left it. F13 is required
 before F7b (theme 7) and for the 0-WARN rule (theme 5).
 
 ### F13 — IMU mount rotation in the URDF (B7) — user-reviewed — original text
 
-Part of the accepted request ("every package working"), so this is a fix phase, not an optional warning. Nothing consumes `/imu/data_raw` today, but it is required before F7b, and it clears check row 9.4, which definition of done 1 requires (0 WARN). The camera part of the robot model is the user's to change (recorded 2026-06-28), so the agent prepares the edit and the user reviews the diff before it is committed.
+Part of the accepted request ("every package working"), so this is a fix phase, not an optional warning. `robot_controller` consumes `/imu/data_raw` for odometry yaw since 2026-12-06, and the frame fix is required before F7b, and it clears check row 9.4, which definition of done 1 requires (0 WARN). The camera part of the robot model is the user's to change (recorded 2026-06-28), so the agent prepares the edit and the user reviews the diff before it is committed.
 
 | Step | Action | Pass |
 |------|--------|------|
@@ -544,6 +544,7 @@ Part of the accepted request ("every package working"), so this is a fix phase, 
 | F13.3 | `jetank_description/urdf/components/imu.xacro`: add an `rpy` macro parameter (default `0 0 0`); `urdf/jetank_ros2_control.urdf.xacro:77`: pass the rotation derived from F13.1 | `xacro` renders; user has reviewed the two-line diff |
 | F13.4 | `pixi run build`, `pixi run check` | Row 9.4 PASS (gravity within 10° of +Z in `base_footprint`), 9.3 PASS |
 
+- **Arm-chain contamination (deferred by user decision 2026-12-06):** the IMU sits on the camera module at the end of the arm chain (URDF `camera_link` under `S1_link`), so arm rotation reads as base yaw and arm/camera tilt while driving leaves a stale `up`; a steady servo rotation during a > 5 s base stop can pass the R9 window checks and be swapped in as bias. Affected `/odom` consumers: slam_toolbox, Nav2, `base_approach_node.py`, `mobile_grasp_coordinator.py`, `grasp_server.py`. Until fixed, run mobile-grasp with `use_imu_yaw: false`. The vault design `05-Wiki/synthesis/jetank/jetank-ekf-odometry-guide.md` §3 calls an "arm parked" gate (joint_states tolerance + staleness) mandatory: reuse it, or move the IMU to the chassis.
 - **Caveat written into the xacro comment:** the IMU is on the camera module, which tilts with servo 5, while the model fixes `imu_link` to `camera_link`; the rotation is correct only at the servo-5 tick recorded in F13.0.
 - **Rollback:** `git revert` in jetank_description. **Sim impact:** the sim IMU plugin uses the same link; the workstation run in F14 checks that the simulated gravity still reads +z, otherwise the `rpy` becomes a hardware-only xacro argument.
 - **User:** yes (tilt test and review). **F0:** not needed.
