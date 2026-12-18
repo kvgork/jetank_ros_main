@@ -34,12 +34,13 @@ def generate_launch_description():
     # When the node dies (crash / kill -9) force every PCA9685 output off:
     # ALL_LED_OFF_H (0xFD) bit 4 = full-off. Runs via sh so a missing i2cset
     # only logs and never fails the launch. Fires on every exit, including
-    # the ones that precede a respawn.
+    # the ones that precede a respawn. Absolute path: bringup.sh's PATH has
+    # no /usr/sbin, so a bare `i2cset` was never found there.
     all_off = ExecuteProcess(
         cmd=[
             'sh', '-c',
-            'command -v i2cset >/dev/null 2>&1 '
-            '&& i2cset -y 7 0x60 0xfd 0x10 '
+            '/usr/sbin/i2cset -y 7 0x60 0xfd 0x10 '
+            '&& echo "[motor_controller.launch] PCA9685 outputs forced off" '
             '|| echo "[motor_controller.launch] i2cset unavailable or failed; '
             'PCA9685 outputs NOT forced off"; true',
         ],
