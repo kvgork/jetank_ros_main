@@ -11,8 +11,8 @@ Sub-commands:
   run     straight runs (forward + back) and spins, then the fit. Saves JSON
           to ~/jetank_checks/base-calib-<stamp>.json
   fit     re-fit a saved JSON file (no ROS, no motion)
-  verify  drive 0.10 m/s for 3 s and spin 1.0 rad/s for 1.57 s with the NEW
-          values loaded; prints measured vs expected
+  verify  with the NEW values loaded: drive 0.20 m and spin 90 deg each way at
+          80 % of top speed; prints measured vs expected
 
 Setup:
   * Normal bring-up running (pixi run bringup, ROS_DOMAIN_ID=42).
@@ -57,6 +57,7 @@ FRONT_STOP_M = 0.30  # obstacle in front (ignore < 0.15 m: the arm base)
 REAR_STOP_M = 0.20
 BACK_DEG = 0.0      # laser angle that points backward (lidar is mounted 180 deg)
 SECTOR_DEG = 10.0
+CORRIDOR_M = 0.15   # half width of the strip in front that must be clear
 
 
 # ---------------------------------------------------------------- pure helpers
@@ -146,16 +147,18 @@ def rear_range(ranges, angle_min, angle_inc, back_deg=BACK_DEG, sector_deg=SECTO
     return vals[len(vals) // 2]
 
 
-def front_min(ranges, angle_min, angle_inc, back_deg=BACK_DEG, sector_deg=30.0):
-    """Closest range >= 0.15 m within +-sector of straight ahead (inf if none)."""
+def front_min(ranges, angle_min, angle_inc, back_deg=BACK_DEG, half_width=CORRIDOR_M):
+    """Closest forward distance >= 0.15 m inside the driving strip (+-half_width), or inf."""
     front = math.radians(back_deg + 180.0)
-    half = math.radians(sector_deg)
     best = math.inf
     for i, r in enumerate(ranges):
+        if not (math.isfinite(r) and r >= 0.15):
+            continue
         a = angle_min + i * angle_inc
         d = math.atan2(math.sin(a - front), math.cos(a - front))
-        if abs(d) <= half and math.isfinite(r) and r >= 0.15:
-            best = min(best, r)
+        x, y = r * math.cos(d), r * math.sin(d)
+        if x > 0.0 and abs(y) <= half_width:
+            best = min(best, x)
     return best
 
 
@@ -476,9 +479,20 @@ def cmd_fit(args):
     return report(results, results['params'])
 
 
+def verify_cmds(p, frac=0.8):
+    """Straight speed and spin rate for verify: frac of what the robot can reach."""
+    i = p['duty_intercept_straight']
+    top_v = p['max_linear_velocity'] * max(0.0, (p['max_duty'] - i) / (1.0 - i))
+    return frac * top_v, frac * p['max_angular_velocity']
+
+
 def cmd_verify(args):
-    if not confirm('0.10 m/s forward for 3 s (expect 0.30 m), back, and 1.0 rad/s for'
-                   ' 1.57 s each way (expect 90 deg)'):
+    p = load_params(args.params)
+    v, w = verify_cmds(p)
+    dist = 0.20
+    t_lin, t_ang = dist / v, (math.pi / 2) / w
+    if not confirm(f'{v:.3f} m/s for {t_lin:.1f} s (expect {dist:.2f} m), back, and'
+                   f' {w:.2f} rad/s for {t_ang:.1f} s each way (expect 90 deg)'):
         print('not confirmed; nothing was done')
         return 2
     r = Runner()
@@ -490,23 +504,24 @@ def cmd_verify(args):
         signal.signal(s, on_signal)
     try:
         start = preflight(r)
-        r.drive(0.10, 0.0, 3.0, 'straight')
+        r.drive(v, 0.0, t_lin, 'straight')
         r.poll(0.5)
         end = r.ranges()[0]
         if end is None:
             raise Abort('lost the wall behind the robot')
         moved = end - start
-        print(f'  straight: {moved:.3f} m (expect 0.30, pass 0.24-0.36)')
-        r.drive(-0.10, 0.0, 4.5, 'straight', until=start)
-        ok = 0.24 <= moved <= 0.36
-        for w in (1.0, -1.0):
-            s = r.drive(0.0, w, math.pi / 2, 'spin', coast=True)
+        print(f'  straight: {moved:.3f} m (expect {dist:.2f}, pass +-20 %)')
+        r.drive(-v, 0.0, t_lin * 1.5, 'straight', until=start)
+        ok = abs(moved - dist) <= 0.2 * dist
+        for sign in (1.0, -1.0):
+            s = r.drive(0.0, sign * w, t_ang, 'spin', coast=True)
             ang = 0.0
             for (t0, a), (t1, b) in zip(s, s[1:]):
                 ang += 0.5 * (a + b) * (t1 - t0)
             deg = math.degrees(ang)
-            print(f'  spin {w:+.1f} rad/s: {deg:+.1f} deg (expect {90 * w:+.0f}, pass +-18)')
-            ok = ok and abs(deg - 90 * w) <= 18
+            print(f'  spin {sign * w:+.2f} rad/s: {deg:+.1f} deg'
+                  f' (expect {90 * sign:+.0f}, pass +-18)')
+            ok = ok and abs(deg - 90 * sign) <= 18
         print('PASS' if ok else 'FAIL')
         code = 0 if ok else 1
     except Abort as e:
@@ -528,6 +543,7 @@ def build_parser():
     fit.add_argument('file')
     fit.set_defaults(func=cmd_fit)
     ver = sub.add_parser('verify', help='check the new values (moves the robot)')
+    ver.add_argument('--params', default=str(PARAMS))
     ver.set_defaults(func=cmd_verify)
     return ap
 

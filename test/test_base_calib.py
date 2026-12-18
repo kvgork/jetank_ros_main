@@ -70,12 +70,20 @@ def test_rear_range_drops_bad_beams():
     assert bc.rear_range(ranges, 0.0, inc) is None
 
 
+def test_front_min_ignores_side_wall():
+    inc = math.radians(1.0)
+    ranges = [5.0] * 360
+    for k in range(20, 61):  # wall parallel on the right, 0.35 m to the side
+        ranges[180 - k] = 0.35 / math.sin(math.radians(k))
+    assert bc.front_min(ranges, 0.0, inc) > 1.0
+
+
 def test_front_min_ignores_arm_base():
     inc = math.radians(1.0)
     ranges = [5.0] * 360
     ranges[180] = 0.1   # arm base, ignored
     ranges[190] = 0.8
-    assert bc.front_min(ranges, 0.0, inc) == pytest.approx(0.8)
+    assert bc.front_min(ranges, 0.0, inc) == pytest.approx(0.8 * math.cos(math.radians(10)))
 
 
 def test_yaw_rate_about_up_vector():
@@ -133,3 +141,11 @@ def test_yaml_block_lists_keys():
 def test_confirm_refuses_without_tty(monkeypatch):
     monkeypatch.setattr(bc.sys.stdin, 'isatty', lambda: False)
     assert bc.confirm('x') is False
+
+
+def test_verify_cmds_stay_below_top():
+    p = dict(P, max_linear_velocity=0.062, duty_intercept_straight=0.046,
+             max_angular_velocity=0.392)
+    v, w = bc.verify_cmds(p)
+    assert v == pytest.approx(0.8 * 0.062 * (0.8 - 0.046) / (1 - 0.046))
+    assert w == pytest.approx(0.8 * 0.392)
