@@ -521,6 +521,8 @@ F3.2, F3.3 and F3.6 (loss detection with a fault latch and supervisor, tracking 
 
 ### F4 — Simple base calibration on the floor (B9, B14) — user-run
 
+> **Superseded for execution by `plans/f4-base-calibration-plan.md` (2026-12-18, automated precise F4).** The text below is kept for history.
+
 Needs F2.4 and a charged pack (≥ 11.4 V at rest). Tracks on the floor, 2 m of clear space, tape marks, tape measure, stopwatch. The user is at a terminal next to the robot.
 
 **Start the node** on the private domain, inside tmux, with the duty capped from the first run: `ROS_DOMAIN_ID=87 pixi run ros2 run jetank_motor_control robot_controller --ros-args --params-file src/jetank_motor_control/config/motor_params.yaml -p max_duty:=0.7`. For the spin steps add `-p max_angular_velocity:=20.0` (the node clamps `angular.z` to `max_angular_velocity` 2.0 = 11 % duty today; with the default scale duty = z × 0.055, so z = 9 is about 50 %).

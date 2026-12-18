@@ -244,6 +244,8 @@ below.
 
 ### F4 — Base calibration on the floor (B9, B14) — original text
 
+> **Superseded for execution by `plans/f4-base-calibration-plan.md` (2026-12-18, automated precise F4).** The text below is kept for history.
+
 Needs F-1 verified, F2 and the battery gate. Tracks on the floor, 2 m of clear space, tape marks, tape measure, phone video. Straight motion and pure spin are measured and fitted **separately**, and for each the **breakaway** duty (start from rest) and the **kinetic** line (speed versus duty once moving) are different numbers.
 
 **How the node is started.** Every F4 node is started on the private domain inside tmux in this form (not through the launch file), so the duty is capped from the first run: `ROS_DOMAIN_ID=87 pixi run ros2 run jetank_motor_control robot_controller --ros-args --params-file src/jetank_motor_control/config/motor_params.yaml -p max_duty:=0.7`. Spin steps need more than the node allows today (`robot_controller.cpp:116` clamps `angular.z` to `max_angular_velocity` 2.0 = 11 % duty): add `-p max_angular_velocity:=20.0` for F4.2, F4.6 and F4.7 (with the default scale duty = z × 0.055, so z = 9 is about 50 %). PWM frequency runs add `-p pwm_frequency:=<Hz>`.
