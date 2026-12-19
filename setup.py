@@ -31,6 +31,7 @@ setup(
         'console_scripts': [
             'test_drive = jetank_ros_main.scripts.test_drive:main',
             'test_cameras = jetank_ros_main.scripts.test_cameras:main',
+            'battery_oled = jetank_ros_main.battery_oled:main',
         ],
     },
 )
