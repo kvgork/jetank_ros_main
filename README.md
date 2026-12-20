@@ -52,15 +52,33 @@
 
 ## 🤖 The robot
 
+<p align="center"><img src="docs/images/jetank_side.jpg" alt="The JeTank from the side: tracks, printed lidar bracket, OLED on the back, arm with gripper and stereo camera" width="560"></p>
+
 | | |
 |---|---|
-| **Base** | Tracked differential drive (PCA9685 + DC motors), `track_width = 0.11 m` |
-| **Arm** | 4-DOF arm + gripper, driven via MoveIt 2 |
-| **Sensors** | IMX219-83 **stereo** camera, RPLidar, IMU |
+| **Base** | Tracked differential drive: two DC motors through a PCA9685 PWM chip on I2C bus 7 |
+| **Arm** | Five Feetech SCS15 serial servos on one bus at 1 Mbaud: S1–S3 arm joints (MoveIt group), S4 parallel gripper (0–4 cm), S5 camera tilt |
+| **Camera** | IMX219-83 **stereo** CSI camera on the arm |
+| **IMU** | ICM-20948, bolted to the camera module |
+| **Lidar** | RPLidar C1 (~10 Hz) on a 3D-printed bracket: 6.5 cm behind the robot centre, laser 12.3 cm above the floor, mounted backwards (scan rotated 180°) |
+| **Power** | 3S Li-ion pack (~12.6 V full), INA219 for voltage and current, 128×32 OLED on the back with the battery level |
 | **Compute** | NVIDIA Jetson Orin Nano Super (`linux-aarch64`) |
-| **Upgrades over stock** | Stereo camera (depth) replaces the mono IMX219-160; Orin Nano Super replaces the Jetson Nano B01 |
+| **Upgrades over stock** | Stereo camera (depth) replaces the mono IMX219-160; Orin Nano Super replaces the Jetson Nano B01; RPLidar C1 added |
+
+**Calibrated base** (`base_calib.py`, 18 Dec 2026, on the floor at 12.59 V):
+
+| Value | Result |
+|---|---|
+| Effective track width | 0.252 m (the tracks skid when turning) |
+| Top speed at max duty 0.8 | 0.049 m/s |
+| Top spin rate | 0.392 rad/s |
+| Duty intercepts | 0.046 straight, 0.036 spin |
+| Check | 0.202 m measured for 0.20 m; +82° / −99° for a 90° turn |
+| Nav2 limits | 0.045 m/s, 0.35 rad/s |
 
 > **Note:** the IMU is bolted to the camera, which rides the arm — so IMU orientation is only valid for fusion when the arm is parked. This matches the hardware and is intentional. See `jetank_description/README.md`.
+
+> **Known hardware limit:** the stock expansion board powers the Jetson through a pin that is rated 3 A on the Jetson Nano B01 but only 0.5 A on the Orin Nano Super. The board cannot power the Orin Nano Super properly; a redesigned expansion PCB is needed before the robot runs untethered.
 
 ---
 
@@ -112,17 +130,19 @@ flowchart TB
 
 | Package | Build | Role |
 |---|---|---|
-| [`jetank_ros_main`](https://github.com/kvgork/jetank_ros_main) | ament_python | **Seed / integration** — top-level launch files, RViz configs, `motor_params.yaml`, `install.sh` + bootstrap template |
+| [`jetank_ros_main`](https://github.com/kvgork/jetank_ros_main) | ament_python | **Seed / integration** — top-level launch files, RViz configs, `motor_params.yaml`, `install.sh` + bootstrap template; robot tools: `robot_check.py` (read-only check, `--motion` for small moves), `pixi run bringup` (camera, robot and detector as three processes), `base_calib.py`, battery OLED |
 | [`jetank_description`](https://github.com/kvgork/jetank_description) | ament_cmake | URDF / xacro robot model (primitive geometry, no meshes) |
-| [`jetank_motor_control`](https://github.com/kvgork/jetank_motor_control) | ament_cmake | `ros2_control` hardware interface + diff-drive driver (libgpiod / PCA9685) |
+| [`jetank_motor_control`](https://github.com/kvgork/jetank_motor_control) | ament_cmake | `ros2_control` hardware interface for the servos with a `servo_bus_supervisor` (silent servo or lost torque → e-stop request); track driver with one 50 Hz PCA9685 loop, 1 s watchdog, calibrated duty map, odometry with IMU gyro yaw |
 | [`jetank_perception`](https://github.com/kvgork/jetank_perception) | ament_cmake | Stereo / mono camera nodes, GPU + SGBM disparity (strategy pattern) |
-| [`jetank_detection`](https://github.com/kvgork/jetank_detection) | ament_cmake | YOLO11n single-class sock detector, `DetectSocks` lifecycle action |
-| [`jetank_navigation`](https://github.com/kvgork/jetank_navigation) | ament_cmake | Nav2 + slam_toolbox + RPLidar + IMU bringup |
+| [`jetank_detection`](https://github.com/kvgork/jetank_detection) | ament_cmake | YOLO11n single-class sock detector, `DetectSocks` lifecycle action; a model trained on real socks pre-labels captured images (CPU on the Jetson for now) |
+| [`jetank_navigation`](https://github.com/kvgork/jetank_navigation) | ament_cmake | Nav2 + slam_toolbox + RPLidar + IMU bringup; scan filter blanks ±40° in front (the arm base) with NaN, same filter in sim |
 | [`jetank_moveit_config`](https://github.com/kvgork/jetank_moveit_config) | ament_cmake | MoveIt 2 motion-planning config for the arm |
 | [`jetank_manipulation`](https://github.com/kvgork/jetank_manipulation) | ament_cmake | Open-loop preset `GraspObject` action server |
 | [`jetank_simulation`](https://github.com/kvgork/jetank_simulation) | ament_cmake | Ignition Gazebo Fortress (ros-gz) worlds + launch |
-| [`jetank_web_control`](https://github.com/kvgork/jetank_web_control) | ament_python | Browser remote-control node (MJPEG + WebSocket) |
+| [`jetank_web_control`](https://github.com/kvgork/jetank_web_control) | ament_python | Browser remote-control node (MJPEG + WebSocket): D-pad and keyboard drive, live map with click-to-navigate, fetch-sock mission buttons, battery badge, left/right/both camera view, capture and labelling; rejects foreign-origin requests |
 | [`jetank_mission`](https://github.com/kvgork/jetank_mission) | ament_cmake | Fetch-sock mission layer — `mission_coordinator` FSM, `RunMission` action, `web_mission.launch.py` one-command stack |
+
+All of ROS 2 Humble comes from one pixi / RoboStack environment (`pixi.toml` at the workspace root). One exception on the robot: the CSI camera runs under the Jetson's system ROS, because the pixi environment has no Jetson GStreamer plugins.
 
 ---
 
