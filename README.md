@@ -343,8 +343,22 @@ colcon test-result --verbose
 
 [MIT](LICENSE) © 2026 Koen van Gorkom
 
+## 🤝 Built with Claude
+
+This project was built together with [Claude Code](https://claude.com/claude-code), Anthropic's coding agent. Across the eleven JeTank repositories, 486 of 628 commits are co-authored by Claude.
+
+- **Code:** most packages, launch files, the web UI and the robot tools were written with Claude.
+- **Plans:** the real-robot bring-up plan (phases F-1 to F14) and the calibration plan were drafted with Claude from the robot check results.
+- **Reviews:** Claude reviewed the changes before they went on the robot; one review caught a servo-bus bug that could write tick 14338 as a goal position.
+- **Debugging:** robot logs, the map drift and the track behaviour were worked through with Claude.
+
+The hardware work, every test on the real robot and the decisions about what to build next stay mine.
+
+---
+
 ## 🙏 Acknowledgments
 
+- [Anthropic](https://www.anthropic.com) for Claude, see [Built with Claude](#-built-with-claude)
 - [Waveshare](https://github.com/waveshare/JETANK) for the open-source JeTank AI Kit
 - The ROS 2, Nav2, MoveIt 2 and RoboStack communities
 - NVIDIA for the Jetson platform
