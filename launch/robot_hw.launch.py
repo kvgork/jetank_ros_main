@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-Robot bring-up (hardware): base + arm + web UI + grasp_server + battery OLED.
+Robot bring-up (hardware): base + arm + web UI + grasp_server.
+
+The back OLED runs as its own boot service (tools/systemd/jetank-oled.service).
 
 ``unified.launch.py`` with MoveIt, the web control UI and the chosen servo
 backend, plus ``grasp_server`` so the web Grab button (/grasp_object) works.
@@ -67,14 +69,6 @@ def generate_launch_description():
         output="screen",
     )
 
-    # Battery level on the 128x32 OLED on the robot's back (I2C bus 7, 0x3C).
-    battery_oled = Node(
-        package="jetank_ros_main",
-        executable="battery_oled",
-        name="battery_oled",
-        output="screen",
-    )
-
     return LaunchDescription([
         DeclareLaunchArgument(
             "hardware", default_value="serial", choices=["mock", "serial"],
@@ -84,5 +78,4 @@ def generate_launch_description():
         DeclareLaunchArgument("map_name", default_value="jetank_map"),
         unified,
         grasp,
-        battery_oled,
     ])

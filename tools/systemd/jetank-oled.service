@@ -1,0 +1,20 @@
+# Back OLED (battery + servo status) from power-on, independent of the bring-up.
+# Install (user service; linger makes it start at boot without a login):
+#   mkdir -p ~/.config/systemd/user
+#   ln -sf ~/workspaces/ros2_ws/src/jetank_ros_main/tools/systemd/jetank-oled.service \
+#       ~/.config/systemd/user/
+#   loginctl enable-linger $USER
+#   systemctl --user daemon-reload && systemctl --user enable --now jetank-oled
+[Unit]
+Description=JeTank back OLED: battery and servo status
+
+[Service]
+WorkingDirectory=%h/workspaces/ros2_ws
+# Same domain as `pixi run bringup`, so it sees /battery_state and /diagnostics.
+Environment=ROS_DOMAIN_ID=42
+ExecStart=%h/.pixi/bin/pixi run -q -- bash -c 'source install/setup.bash && exec ros2 run jetank_ros_main battery_oled'
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
