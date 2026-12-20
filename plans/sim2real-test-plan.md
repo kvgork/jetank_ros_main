@@ -467,6 +467,12 @@ Done (code) — see Implementation log 2026-11-28. Its hardware tests (Ctrl-C mi
 
 State: the servo rail is off, 0/5 servos answer, pack 12.59 V (see "Servo status — 2026-11-28 15:42"). The rail is the on-board SY8286 buck (≤ 5 A) fed from the 3S pack.
 
+**TODO (parked 2026-12-20, intermittent):** the rail switches between three states across power cycles: good (6.5–6.6 V, 5/5), low (~4.0–4.3 V) and off. In the low state S1, S3, S4, S5 sit below their stored min-voltage limit (reg 15 = 4.5 V; S2 has 4.0 V and is a different model), flag ERR 0x01, answer READ but ignore PING, so the driver and `check` call them missing. Wired power raised the low state from 1/5 to 5/5 answering but still ~4.0 V. In the good state the rail died twice ~0.4 s into a gripper move during `check --motion`. To do when picked up:
+- [ ] Meter servo VCC–GND at the board connector and at the SY8286 output (plugged / unplugged); decide connection fix vs D1 external 6–7.4 V ≥ 5 A regulator.
+- [ ] Rerun `pixi run check --motion` with the loggers (`~/jetank_checks/mon/ina_log.py`, OLED `~/servo_status`); all five must stay ≥ 6.0 V through the gripper test.
+- [ ] Then commit the gripper open limit 0.035 m (uncommitted: `ros2_control.xacro`, `jetank.srdf`, `grasp_poses.yaml`, `grasp_server.py`, `robot_check.py`).
+- [ ] Optional: driver and `check` fall back to a READ when PING gets no reply, reporting "low voltage / ERR 0x01" instead of "missing".
+
 | Step | Action (user) | Result / decision |
 |------|---------------|-------------------|
 | F0.1 | Baseline: `pixi run check --no-ros` | Note row 0.5 (pack V) and row 2.5 per servo |
