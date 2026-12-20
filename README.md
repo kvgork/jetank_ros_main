@@ -1,11 +1,11 @@
 <div align="center">
 
-# 🐾 JeTank ROS 2
+# 🐾 JETANK ROS 2
 
 ### An autonomous tracked robot with an arm, stereo vision, SLAM navigation, and a browser controller — built on ROS 2 Humble for the NVIDIA Jetson Orin Nano Super.
 
-<img src="docs/images/jetank_real.jpg" alt="JeTank robot — real build with arm, stereo camera and lidar" height="300" />
-<img src="https://www.waveshare.com/media/catalog/product/cache/1/image/800x800/9df78eab33525d08d6e5fb8d27136e95/j/e/jetank-ai-kit-1.jpg" alt="Waveshare JeTank AI Kit" height="300" />
+<img src="docs/images/jetank_real.jpg" alt="JETANK robot — real build with arm, stereo camera and lidar" height="300" />
+<img src="https://www.waveshare.com/media/catalog/product/cache/1/image/800x800/9df78eab33525d08d6e5fb8d27136e95/j/e/jetank-ai-kit-1.jpg" alt="Waveshare JETANK AI Kit" height="300" />
 
 <br/>
 
@@ -17,7 +17,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white)](#)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-*A Waveshare JeTank AI Kit, fully re-platformed onto ROS 2 — base, arm, perception, navigation and manipulation, runnable in Gazebo or on real hardware.*
+*A Waveshare JETANK AI Kit, fully re-platformed onto ROS 2 — base, arm, perception, navigation and manipulation, runnable in Gazebo or on real hardware.*
 
 </div>
 
@@ -52,7 +52,7 @@
 
 ## 🤖 The robot
 
-<p align="center"><img src="docs/images/jetank_side.jpg" alt="The JeTank from the side: tracks, printed lidar bracket, OLED on the back, arm with gripper and stereo camera" width="560"></p>
+<p align="center"><img src="docs/images/jetank_side.jpg" alt="The JETANK from the side: tracks, printed lidar bracket, OLED on the back, arm with gripper and stereo camera" width="560"></p>
 
 | | |
 |---|---|
@@ -345,7 +345,7 @@ colcon test-result --verbose
 
 ## 🤝 Built with Claude
 
-This project was built together with [Claude Code](https://claude.com/claude-code), Anthropic's coding agent. Across the eleven JeTank repositories, 486 of 628 commits are co-authored by Claude.
+This project was built together with [Claude Code](https://claude.com/claude-code), Anthropic's coding agent. Across the eleven JETANK repositories, 486 of 628 commits are co-authored by Claude.
 
 - **Code:** most packages, launch files, the web UI and the robot tools were written with Claude.
 - **Plans:** the real-robot bring-up plan (phases F-1 to F14) and the calibration plan were drafted with Claude from the robot check results.
@@ -359,6 +359,6 @@ The hardware work, every test on the real robot and the decisions about what to 
 ## 🙏 Acknowledgments
 
 - [Anthropic](https://www.anthropic.com) for Claude, see [Built with Claude](#-built-with-claude)
-- [Waveshare](https://github.com/waveshare/JETANK) for the open-source JeTank AI Kit
+- [Waveshare](https://github.com/waveshare/JETANK) for the open-source JETANK AI Kit
 - The ROS 2, Nav2, MoveIt 2 and RoboStack communities
 - NVIDIA for the Jetson platform
