@@ -713,7 +713,7 @@ def check_motion(args):
         record('3b.3', 'arm', 'joint directions', 'INFO',
                'check by eye: +S1 = counter-clockwise from above')
         if confirm('Gripper will close, then open. Nothing between the jaws?'):
-            for target in (0.0, 0.04):
+            for target in (0.0, 0.035):
                 r = pixi_py(['gripper', str(target)], timeout=60)
                 pos = r.get('position', float('nan'))
                 good = r.get('ok') and abs(pos - target) <= 0.005
