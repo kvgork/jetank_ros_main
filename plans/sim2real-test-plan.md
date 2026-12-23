@@ -473,6 +473,18 @@ State: the servo rail is off, 0/5 servos answer, pack 12.59 V (see "Servo status
 - [ ] Verify on hardware the gripper open limit 0.035 m (committed 2026-12-20, untested: `ros2_control.xacro`, `jetank.srdf`, `grasp_poses.yaml`, `grasp_server.py`, `robot_check.py`).
 - [ ] Optional: driver and `check` fall back to a READ when PING gets no reply, reporting "low voltage / ERR 0x01" instead of "missing".
 
+**Finding 2026-12-23 — the gripper servo's big fast stroke kills the rail.**
+- Gripper travel measured by hand (torque off): closed 191–193, open 462–463 ticks. Commands (202 closed, 408 = 0.035 m open) stay 10 / 55 ticks inside, so the end stops are **not** the cause.
+- `servo_probe --soak --ids 4` (gripper alone powered): ±30-tick moves pass (6.5 V steady, `servo-soak-20261223-194535.json`); with `--gripper-delta 70` the 70-tick opening stroke passed but the **140-tick closing stroke (343 → 203) killed the rail for all five servos within ~1 s** (`servo-soak-20261223-202912.json`, "lost reply from servo 4"). Last sample before: 6.5 V, so a sudden collapse, not a sag.
+- With only one servo powered the 5 A buck should not be overloaded → suspects: faulty gripper servo / cable (surge or short on a fast stroke), or a rail weak enough that one servo's start-up surge trips it. All three `check --motion` dropouts (12-20 ×2, 12-23) were full-speed gripper strokes of ~200 ticks.
+- Decisive hardware test (open): swap the gripper servo with another servo (or a spare) and repeat the 140-tick stroke.
+
+**Plan — option 2: limit the gripper's goal speed (software workaround).** Goal speed 0 (= full speed) is what every servo has today (regs 46–47 read 0). Register addresses 44–45 goal time and 46–47 goal speed are from memory (robustness plan F3.0 / D16), so step 1 verifies them before the driver relies on them. RAM registers only; nothing is written to EEPROM.
+1. **Verify + measure (tool, gripper alone):** add `--goal-speed N` to `servo_probe.py` torque modes: after torque-on write goal time 0 (44–45) and goal speed N (46–47, big-endian) to the selected ids, read them back. Run the 140-tick stroke (`--soak 70 --ids 4 --gripper-delta 70`, jaw at ~273) at N = 100, then 200, 300. Pass: the stroke visibly takes longer (position log at 1 Hz shows intermediate positions) **and** the rail survives. Gives the unit (ticks/s) and the fastest safe N.
+2. **Driver:** new per-joint xacro param `goal_speed` (0 / absent = unchanged), set on `gripper_left_joint` only, value from step 1 with margin. `FeetechBus::write_goal_speed(id, ticks_per_s)`; `JetankSerialHardware` writes it once after torque enable in `on_activate` (the RAM value is lost on a servo power cycle, so it must be written at every activation). One gtest for the param parse (0 = off) and the big-endian byte order.
+3. **Verify:** `pixi run check --motion` with the loggers: the gripper close/open passes and all five servos stay ≥ 6.0 V afterwards. Rollback: remove the xacro param (driver then writes nothing).
+4. If step 1 shows the rail still dies even at a slow speed → stop: the gripper servo / cable is faulty, replace it (no software fix).
+
 | Step | Action (user) | Result / decision |
 |------|---------------|-------------------|
 | F0.1 | Baseline: `pixi run check --no-ros` | Note row 0.5 (pack V) and row 2.5 per servo |
