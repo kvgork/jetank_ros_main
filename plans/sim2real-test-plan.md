@@ -485,6 +485,8 @@ State: the servo rail is off, 0/5 servos answer, pack 12.59 V (see "Servo status
 3. **Verify:** `pixi run check --motion` with the loggers: the gripper close/open passes and all five servos stay ≥ 6.0 V afterwards. Rollback: remove the xacro param (driver then writes nothing).
 4. If step 1 shows the rail still dies even at a slow speed → stop: the gripper servo / cable is faulty, replace it (no software fix).
 
+**Result 2026-12-25 — SOLVED by the gripper goal-speed limit.** Step 1: regs 44–47 verified by read-back; the 140-tick stroke passed at goal speed 100 / 200 / 300 (≈100 ticks/s at 100), rail steady 6.5 V. Step 2: driver param `goal_speed` = 200 on `gripper_left_joint`, written before torque-on in `on_activate` (read-back failure aborts activation). Step 3: `check --motion` (check-20261225-084225.json): arm 6/6 PASS, gripper 0.00 m and 0.035 m PASS, no servo silence/fault; all five still 6.4–6.6 V two hours later. Not done: a full-speed control run (deliberately skipped — it would kill the rail). Still open: the power-cycle lottery (rail sometimes comes up at ~4 V or off) — meter the board when it is opened.
+
 | Step | Action (user) | Result / decision |
 |------|---------------|-------------------|
 | F0.1 | Baseline: `pixi run check --no-ros` | Note row 0.5 (pack V) and row 2.5 per servo |

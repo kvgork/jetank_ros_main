@@ -24,6 +24,8 @@ Torque modes (each asks for a typed "yes"; needs a TTY on stdin):
   --soak SECONDS          duty soak (F0.10): gripper toggles every 30 s, +-10 tick nudges of
                           S1-S3, 1 Hz telemetry.  Start with the gripper mid-travel: it
                           alternates between present -+ --gripper-delta ticks (default 30).
+  --goal-speed N          with a torque mode: after torque on, write goal time 0 and goal speed N
+                          (regs 44-47, RAM only, verified by read-back; 0 / unset = full speed).
 Results of torque modes: ~/jetank_checks/servo-{hold,stall,soak}-<stamp>.json, min/max per servo
 printed at the end.
 
@@ -70,7 +72,7 @@ SERVO_BAUD = 1000000
 SERVO_IDS = [1, 2, 3, 4, 5]
 SERVO_NAMES = {1: 'S1 base', 2: 'S2 shoulder', 3: 'S3 elbow', 4: 'gripper', 5: 'camera tilt'}
 PING, READ, WRITE = 0x01, 0x02, 0x03
-REG_TORQUE, REG_GOAL, REG_BLOCK = 40, 42, 56
+REG_TORQUE, REG_GOAL, REG_GOAL_TIME, REG_BLOCK = 40, 42, 44, 56  # 44-45 time, 46-47 speed
 MAX_POS = 1023
 MIN_VOLT, MAX_TEMP = 5.5, 60
 MAX_BEYOND = 20            # stall targets never exceed this many ticks beyond the stop
@@ -230,8 +232,8 @@ def running_programs():
 class Bus:
     """Half-duplex SCS bus over a pyserial-like port; tracks which servos we torqued."""
 
-    def __init__(self, port):
-        self.port, self.touched = port, set()
+    def __init__(self, port, goal_speed=None):
+        self.port, self.touched, self.goal_speed = port, set(), goal_speed
 
     def tx(self, sid, ins, params=b'', tries=1):
         """Send one instruction; return a validated Reply or None."""
@@ -288,7 +290,18 @@ class Bus:
             self.write(sid, REG_TORQUE, b'\x01')
             if self.torque(sid) != 1:
                 raise Abort(f'servo {sid} did not confirm torque on')
+            if self.goal_speed is not None:
+                self.set_goal_speed(sid, self.goal_speed)
         return present
+
+    def set_goal_speed(self, sid, speed):
+        """Write goal time 0 + goal speed (regs 44-47, big-endian, RAM) and verify by read-back."""
+        want = bytes([0, 0, speed >> 8, speed & 0xFF])
+        self.write(sid, REG_GOAL_TIME, want)
+        r = self.read(sid, REG_GOAL_TIME, 4, 3)
+        if r is None or bytes(r.params) != want:
+            raise Abort(f'servo {sid}: goal time/speed read-back '
+                        f'{list(r.params) if r else None} != {list(want)}')
 
     def release(self, ids):
         """Torque off (best effort, 3 tries, verified by reading reg 40)."""
@@ -509,11 +522,12 @@ def run_torque_mode(args, name, what, body):
         print('not confirmed; nothing was done')
         return 2
     session = None
-    results = {'mode': name, 'port': args.port, 'started': stamp(), 'aborted': None}
+    results = {'mode': name, 'port': args.port, 'started': stamp(), 'aborted': None,
+               'goal_speed': args.goal_speed}
     code = 0
     pack = Pack()
     try:
-        bus = Bus(open_port(args.port, args.baud))
+        bus = Bus(open_port(args.port, args.baud), args.goal_speed)
     except Abort as e:
         print(f'ABORT: {e}')
         pack.close()
@@ -660,6 +674,8 @@ def parse_args(argv=None):
     p.add_argument('--max-close-ticks', type=int, default=300,
                    help='abort the closing creep after this many ticks (default 300)')
     p.add_argument('--gripper-delta', type=int, default=30, help='soak: gripper +-ticks (30)')
+    p.add_argument('--goal-speed', type=int, choices=range(1, 1001), metavar='1-1000',
+                   help='torque modes: write goal speed (regs 46-47, RAM) after torque on')
     p.add_argument('--interval', type=float, default=1.0, help='watch period in seconds')
     p.add_argument('--port', default=SERVO_PORT)
     p.add_argument('--baud', type=int, default=SERVO_BAUD)
