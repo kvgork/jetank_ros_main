@@ -68,3 +68,39 @@ def test_pick_and_steady_applied():
     assert rc.pick_applied(s, 0.8) == s[1]
     assert rc.steady_applied(s) == s[2]
     assert rc.pick_applied([], 0.8) is None and rc.steady_applied([]) is None
+
+
+def _rot(roll, pitch, yaw):
+    """R(base <- imu) for URDF rpy (fixed-axis X, Y, Z)."""
+    import math
+    cr, sr, cp, sp, cy, sy = (math.cos(roll), math.sin(roll), math.cos(pitch),
+                              math.sin(pitch), math.cos(yaw), math.sin(yaw))
+    return [[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+            [-sp, cp * sr, cp * cr]]
+
+
+def _sensor(rot, f_base):
+    """Return the accelerometer reading (imu axes) for a specific force in base axes."""
+    return [sum(rot[r][c] * f_base[r] for r in range(3)) for c in range(3)]
+
+
+@pytest.mark.parametrize('rpy', [(0, 0, 0), (-1.5708, 0, 0), (1.5708, 0, 1.5708),
+                                 (0.3, -0.2, 2.5)])
+def test_imu_mount_rpy_round_trip(rpy):
+    import math
+    rot = _rot(*rpy)
+    tilt = math.radians(25)
+    rest = _sensor(rot, (0, 0, 9.81))
+    lifted = _sensor(rot, (9.81 * math.sin(tilt), 0, 9.81 * math.cos(tilt)))
+    got = rc.imu_mount_rpy(rest, lifted)
+    assert sum(_rot(*got), []) == pytest.approx(sum(rot, []), abs=1e-6)
+
+
+def test_imu_mount_rpy_rejects_small_tilt():
+    assert rc.imu_mount_rpy((0, 0, 9.81), (0.5, 0, 9.8)) is None
+
+
+def test_vec_angle_deg():
+    assert rc.vec_angle_deg((0, 0, 1), (0, 0, 5)) == pytest.approx(0)
+    assert rc.vec_angle_deg((0, -9.8, 0), (0, 0, 1)) == pytest.approx(90)

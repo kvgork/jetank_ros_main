@@ -15,6 +15,9 @@ Usage (from robot_check.py, via ``pixi run python``)::
     robot_check_ros.py gripper <position_m>
     robot_check_ros.py drive <linear_x> <angular_z> <seconds>
     robot_check_ros.py pubtest <linear_x> <angular_z> <seconds>
+    robot_check_ros.py detect <min_confidence>
+    robot_check_ros.py accel [seconds]
+    robot_check_ros.py mapstat [timeout]
 """
 
 import json
@@ -38,6 +41,90 @@ ARM_JOINTS = ['S1_joint', 'S2_joint', 'S3_joint']
 def _msg_class(module, name):
     mod = __import__(module, fromlist=[name])
     return getattr(mod, name)
+
+
+def _tf_rotation(tf_buffer, target, source):
+    """Return the 3x3 rotation target<-source from TF as nested lists, or None."""
+    from rclpy.time import Time
+    try:
+        q = tf_buffer.lookup_transform(target, source, Time()).transform.rotation
+    except Exception:  # noqa: BLE001 - frame missing: report None, never crash the check
+        return None
+    x, y, z, w = q.x, q.y, q.z, q.w
+    return [[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]]
+
+
+def _imu_rotation(tf_buffer):
+    """
+    Return (R(base_footprint <- imu_link), frame) or (None, '').
+
+    Without arm joint states the TF chain breaks at S1_joint; S1 turns about
+    the vertical axis with zero origin rotation, so S1_link <- imu_link gives
+    the same up axis (and the forward axis for S1 at 0).
+    """
+    for frame in ('base_footprint', 'S1_link'):
+        rot = _tf_rotation(tf_buffer, frame, 'imu_link')
+        if rot is not None:
+            return rot, frame
+    return None, ''
+
+
+def accel(seconds=3.0):
+    """Mean IMU acceleration over a window plus the URDF rotation base_footprint<-imu_link."""
+    from sensor_msgs.msg import Imu
+    from tf2_ros import Buffer, TransformListener
+    node = rclpy.create_node('robot_check_accel')
+    samples = []
+    node.create_subscription(
+        Imu, '/imu/data_raw',
+        lambda m: samples.append((m.linear_acceleration.x, m.linear_acceleration.y,
+                                  m.linear_acceleration.z)),
+        QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=200,
+                   reliability=ReliabilityPolicy.BEST_EFFORT))
+    tf_buffer = Buffer()
+    TransformListener(tf_buffer, node)
+    end = time.monotonic() + 8.0          # discovery: wait for the first sample
+    while time.monotonic() < end and not samples:
+        rclpy.spin_once(node, timeout_sec=0.05)
+    samples.clear()
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        rclpy.spin_once(node, timeout_sec=0.05)
+    rot, frame = _imu_rotation(tf_buffer)
+    node.destroy_node()
+    if not samples:
+        return {'ok': False, 'error': 'no /imu/data_raw'}
+    mean = [sum(s[i] for s in samples) / len(samples) for i in range(3)]
+    return {'ok': True, 'mean': mean, 'n': len(samples), 'rot_base_imu': rot,
+            'rot_frame': frame}
+
+
+def mapstat(timeout=15.0):
+    """Size and known cells of /map, and whether TF map -> base_footprint resolves."""
+    from nav_msgs.msg import OccupancyGrid
+    from rclpy.qos import DurabilityPolicy
+    from rclpy.time import Time
+    from tf2_ros import Buffer, TransformListener
+    node = rclpy.create_node('robot_check_mapstat')
+    got = {}
+
+    def on_map(m):
+        got.update(width=m.info.width, height=m.info.height,
+                   known=sum(1 for v in m.data if v != -1))
+    node.create_subscription(OccupancyGrid, '/map', on_map, QoSProfile(
+        depth=1, reliability=ReliabilityPolicy.RELIABLE,
+        durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    tf_buffer = Buffer()
+    TransformListener(tf_buffer, node)
+    end = time.monotonic() + timeout
+    tf_ok = False
+    while time.monotonic() < end and not (got and tf_ok):
+        rclpy.spin_once(node, timeout_sec=0.1)
+        tf_ok = tf_buffer.can_transform('map', 'base_footprint', Time())
+    node.destroy_node()
+    return {'ok': bool(got), 'tf_map_base': tf_ok, **got}
 
 
 def measure(seconds):
@@ -84,6 +171,10 @@ def measure(seconds):
             'gravity_axis': ['x', 'y', 'z'][max(range(3), key=lambda i: abs(mean[i]))],
             'gravity_sign': 1 if mean[max(range(3), key=lambda i: abs(mean[i]))] > 0 else -1,
         }
+        rot, out['imu']['rot_frame'] = _imu_rotation(tf_buffer)
+        if rot is not None:
+            out['imu']['accel_base'] = [sum(rot[r][c] * mean[c] for c in range(3))
+                                        for r in range(3)]
     try:
         from rclpy.time import Time
         out['tf_odom_base'] = tf_buffer.can_transform('odom', 'base_footprint', Time())
@@ -273,6 +364,19 @@ def pubtest(lin, ang, seconds):
             'yaw_change': dyaw, 'applied': burst}
 
 
+def detect(min_conf, n_frames=5, timeout=8.0):
+    """One DetectSocks goal to the running sock detector; found, confidence, seconds."""
+    from jetank_detection.action import DetectSocks
+    goal = DetectSocks.Goal(timeout=timeout, min_confidence=min_conf, n_frames=n_frames)
+    t0 = time.monotonic()
+    r = _send_goal(DetectSocks, '/detect_socks', goal, timeout=timeout + 10.0)
+    r['seconds'] = time.monotonic() - t0
+    res = r.pop('result', None)
+    if res is not None:
+        r['found'], r['confidence'] = bool(res.found), float(res.confidence)
+    return r
+
+
 def main():
     """Dispatch one sub-command and print its JSON result."""
     cmd = sys.argv[1] if len(sys.argv) > 1 else 'measure'
@@ -288,6 +392,12 @@ def main():
             out = gripper(float(sys.argv[2]))
         elif cmd == 'pubtest':
             out = pubtest(float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4]))
+        elif cmd == 'detect':
+            out = detect(float(sys.argv[2]))
+        elif cmd == 'accel':
+            out = accel(float(sys.argv[2]) if len(sys.argv) > 2 else 3.0)
+        elif cmd == 'mapstat':
+            out = mapstat(float(sys.argv[2]) if len(sys.argv) > 2 else 15.0)
         elif cmd == 'drive':
             out = drive(float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4]))
         else:

@@ -469,8 +469,8 @@ State: the servo rail is off, 0/5 servos answer, pack 12.59 V (see "Servo status
 
 **TODO (parked 2026-12-20, intermittent):** the rail switches between three states across power cycles: good (6.5–6.6 V, 5/5), low (~4.0–4.3 V) and off. In the low state S1, S3, S4, S5 sit below their stored min-voltage limit (reg 15 = 4.5 V; S2 has 4.0 V and is a different model), flag ERR 0x01, answer READ but ignore PING, so the driver and `check` call them missing. Wired power raised the low state from 1/5 to 5/5 answering but still ~4.0 V. In the good state the rail died twice ~0.4 s into a gripper move during `check --motion`. To do when picked up:
 - [ ] Meter servo VCC–GND at the board connector and at the SY8286 output (plugged / unplugged); decide connection fix vs D1 external 6–7.4 V ≥ 5 A regulator.
-- [ ] Rerun `pixi run check --motion` with the loggers (`~/jetank_checks/mon/ina_log.py`, OLED `~/servo_status`); all five must stay ≥ 6.0 V through the gripper test.
-- [ ] Verify on hardware the gripper open limit 0.035 m (committed 2026-12-20, untested: `ros2_control.xacro`, `jetank.srdf`, `grasp_poses.yaml`, `grasp_server.py`, `robot_check.py`).
+- [x] Rerun `pixi run check --motion` with the loggers (`~/jetank_checks/mon/ina_log.py`, OLED `~/servo_status`); all five must stay ≥ 6.0 V through the gripper test.
+- [x] Verify on hardware the gripper open limit 0.035 m (committed 2026-12-20, untested: `ros2_control.xacro`, `jetank.srdf`, `grasp_poses.yaml`, `grasp_server.py`, `robot_check.py`).
 - [ ] Optional: driver and `check` fall back to a READ when PING gets no reply, reporting "low voltage / ERR 0x01" instead of "missing".
 
 **Finding 2026-12-23 — the gripper servo's big fast stroke kills the rail.**
@@ -485,7 +485,7 @@ State: the servo rail is off, 0/5 servos answer, pack 12.59 V (see "Servo status
 3. **Verify:** `pixi run check --motion` with the loggers: the gripper close/open passes and all five servos stay ≥ 6.0 V afterwards. Rollback: remove the xacro param (driver then writes nothing).
 4. If step 1 shows the rail still dies even at a slow speed → stop: the gripper servo / cable is faulty, replace it (no software fix).
 
-**Result 2026-12-25 — SOLVED by the gripper goal-speed limit.** Step 1: regs 44–47 verified by read-back; the 140-tick stroke passed at goal speed 100 / 200 / 300 (≈100 ticks/s at 100), rail steady 6.5 V. Step 2: driver param `goal_speed` = 200 on `gripper_left_joint`, written before torque-on in `on_activate` (read-back failure aborts activation). Step 3: `check --motion` (check-20261225-084225.json): arm 6/6 PASS, gripper 0.00 m and 0.035 m PASS, no servo silence/fault; all five still 6.4–6.6 V two hours later. Not done: a full-speed control run (deliberately skipped — it would kill the rail). Still open: the power-cycle lottery (rail sometimes comes up at ~4 V or off) — meter the board when it is opened.
+**Result 2026-12-25 — SOLVED by the gripper goal-speed limit.** Step 1: regs 44–47 verified by read-back; the 140-tick stroke passed at goal speed 100 / 200 / 300 (≈100 ticks/s at 100), rail steady 6.5 V. Step 2: driver param `goal_speed` = 200 on `gripper_left_joint`, written before torque-on in `on_activate` (read-back failure aborts activation). Step 3: `check --motion` (check-20261225-084225.json): arm 6/6 PASS, gripper 0.00 m and 0.035 m PASS, no servo silence/fault; all five still 6.4–6.6 V two hours later. Control run 11:34 (goal speed 0, same 140-tick close 414 → 276): rail died again ("lost reply from servo 4", `servo-soak-20261225-113426.json`) → cause confirmed: the full-speed gripper stroke. Still open: the power-cycle lottery (rail sometimes comes up at ~4 V or off) — meter the board when it is opened.
 
 | Step | Action (user) | Result / decision |
 |------|---------------|-------------------|

@@ -22,7 +22,11 @@ Layers:
   motion     only with --motion and a terminal: asks first, then torques the
              real servos, moves each arm joint 0.1 rad and back, closes and
              opens the gripper, spins the tracks (wheels off the ground).
-             Asks for a typed "yes" before each group.
+             Asks for a typed "yes" before each group. Then two guided steps
+             where you act and the script measures: tilt the robot (IMU
+             mount, 9.4) and drive it round the room with the web UI (SLAM, 11).
+  thermal    only with --thermal [MINUTES]: logs the Jetson temperatures for
+             that long (default 20) while the stack runs (15.4).
 
 Run with the SYSTEM python (it needs smbus2 + pyserial, which the pixi env
 lacks):
@@ -30,6 +34,7 @@ lacks):
     python3 src/jetank_ros_main/tools/robot_check.py            # read-only
     python3 src/jetank_ros_main/tools/robot_check.py --quick    # no mock grasp
     python3 src/jetank_ros_main/tools/robot_check.py --motion   # + motion checks
+    python3 src/jetank_ros_main/tools/robot_check.py --thermal  # + 20 min temperature log
     pixi run check                                              # same as the first line
 
 Exit code: 0 when nothing FAILs, 1 otherwise.
@@ -47,6 +52,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -59,6 +65,9 @@ ENV = dict(os.environ, ROS_DOMAIN_ID=os.environ.get('ROS_DOMAIN_ID', '42'),
            RMW_IMPLEMENTATION=os.environ.get('RMW_IMPLEMENTATION', 'rmw_fastrtps_cpp'))
 ANSI = re.compile(r'\x1b\[[0-9;]*m')     # terminal colour codes in tool output
 PRIVATE_DOMAIN = '87'          # stacks this script starts run here, isolated from the network
+WEB = 'http://localhost:8080'
+THERMAL_ZONES = ('cpu-thermal', 'gpu-thermal', 'tj-thermal')
+THERMAL_WARN_C, THERMAL_FAIL_C = 85.0, 95.0   # the Orin's first passive trip point is 99 °C
 
 
 def sys_ros(cmd):
@@ -134,7 +143,8 @@ def guarded(cid, part, name):
 def run(cmd, timeout=60, shell=False):
     """Run a command in its own process group; on timeout kill the whole group."""
     try:
-        p = subprocess.Popen(cmd, shell=shell, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        p = subprocess.Popen(cmd, shell=shell, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT,
                              text=True, env=ENV, cwd=WS, start_new_session=True,
                              executable='/bin/bash' if shell else None)
     except OSError as e:
@@ -440,9 +450,13 @@ def check_software(args):
     cfg = read_text(SRC / 'jetank_perception/config/stereo_camera_config.yaml')
     m = re.search(r'publishing\.raw_images\.compression\.mode:\s*"(\w+)"', cfg or '')
     raw_mode = m.group(1) if m else 'unknown'
-    record('B3', 'blockers', 'camera publishes raw image_raw (detector input)',
-           'WARN' if raw_mode != 'both' else 'PASS', f'raw mode {raw_mode}',
-           'both, for detection runs')
+    det = read_text(SRC / 'jetank_ros_main/launch/detector_hw.launch.py') or ''
+    reads_jpeg = re.search(r'"input_compressed"\s*:\s*"true"', det) is not None
+    ok = raw_mode == 'both' or reads_jpeg
+    record('B3', 'blockers', 'detector gets camera images', 'PASS' if ok else 'WARN',
+           f'camera raw mode {raw_mode}'
+           + (', detector reads the compressed stream' if reads_jpeg else ''),
+           'camera mode both, or detector_hw input_compressed true')
 
     model = Path.home() / 'models/sock_real.pt'
     record('14.2', 'detection', 'sock model ~/models/sock_real.pt',
@@ -474,7 +488,8 @@ def run_tests():
 def start(cmd, log, shell=False):
     """Start a long-running process in its own process group; remember it for teardown."""
     fh = open(log, 'w')
-    p = subprocess.Popen(cmd, shell=shell, stdout=fh, stderr=subprocess.STDOUT, env=ENV, cwd=WS,
+    p = subprocess.Popen(cmd, shell=shell, stdin=subprocess.DEVNULL, stdout=fh,
+                         stderr=subprocess.STDOUT, env=ENV, cwd=WS,
                          start_new_session=True, executable='/bin/bash' if shell else None)
     p.log_handle = fh
     STARTED.append(p)
@@ -582,7 +597,10 @@ def check_ros(args, logdir):
     record('3a.2', 'arm', 'controllers active', 'PASS' if active >= 3 else 'FAIL',
            f'{active} active', '3')
     check_camera(logdir)
-    check_web()
+    if check_web():
+        check_web_api()
+        check_nav()
+    check_detection()
     if args.quick:
         record('3a.4', 'arm', 'preset grasp through MoveIt', 'SKIP', '--quick')
     elif hardware == 'mock' and not attach:
@@ -617,9 +635,39 @@ def measure_topics():
                f"|a| {imu['accel_norm']:.2f} m/s², gyro max {imu['gyro_max']:.3f} rad/s",
                '|a| 9.3–10.3, gyro < 0.1 (robot still)')
         ax = ('+' if imu['gravity_sign'] > 0 else '−') + imu['gravity_axis']
-        record('9.4', 'imu', 'gravity axis in imu_link', 'PASS' if ax == '+z' else 'WARN',
-               f'gravity on {ax}', '+z, or a URDF imu joint rotation matching the mount')
+        if 'accel_base' not in imu:
+            record('9.4', 'imu', 'IMU mount in the URDF', 'WARN',
+                   f'no TF to imu_link (sensor gravity on {ax})',
+                   'robot_state_publisher running')
+        else:
+            off = vec_angle_deg(imu['accel_base'], (0.0, 0.0, 1.0))
+            record('9.4', 'imu', 'IMU mount in the URDF (gravity in base_footprint)',
+                   'PASS' if off <= 15 else 'WARN',
+                   f'{off:.0f}° from +z (sensor gravity on {ax})',
+                   '≤ 15°; run --motion for the tilt step, it prints the imu_joint rpy')
     rate('10.3', 'lidar', '/scan rate', 'scan', 10)
+
+
+def check_detection():
+    """14.3 detector answers a DetectSocks goal; 14.4 (terminal only) it finds a real sock."""
+    if 'sock_detector_node' not in running_programs():
+        record('14.3', 'detection', 'detector answers', 'SKIP',
+               'sock detector not running (pixi run bringup starts it)')
+        return
+    r = pixi_py(['detect', '0.5'], timeout=90)
+    record('14.3', 'detection', 'detector answers', 'PASS' if r.get('ok') else 'FAIL',
+           r.get('error') or f"{r['seconds']:.1f} s, found={r.get('found')} "
+           f"({r.get('confidence', 0):.2f})", 'a result within 18 s')
+    if not r.get('ok'):
+        return
+    if not confirm('Put a sock 30-60 cm in front of the camera.'):
+        record('14.4', 'detection', 'finds a real sock', 'SKIP', 'not confirmed / no terminal')
+        return
+    r = pixi_py(['detect', '0.5'], timeout=90)
+    found = r.get('ok') and r.get('found')
+    record('14.4', 'detection', 'finds a real sock', 'PASS' if found else 'FAIL',
+           r.get('error') or f"found={r.get('found')} confidence {r.get('confidence', 0):.2f}",
+           'found, confidence ≥ 0.5')
 
 
 def check_camera(logdir):
@@ -653,8 +701,104 @@ def check_web():
                    'PASS' if r.status == 200 and ours else 'FAIL',
                    f'HTTP {r.status}, title "{title.group(1) if title else ""}"',
                    'HTTP 200, a JeTank page')
+            return r.status == 200 and ours
     except Exception as e:  # noqa: B902 - any failure to fetch is a FAIL row
         record('13.1', 'web', 'web UI on :8080', 'FAIL', f'{type(e).__name__}: {e}')
+    return False
+
+
+def web_json(path, post=False, timeout=10):
+    """GET or POST (empty body) a web UI endpoint; return (HTTP status, parsed JSON or {})."""
+    req = urllib.request.Request(WEB + path, data=b'' if post else None,
+                                 method='POST' if post else 'GET')
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b'{}')
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b'{}')
+        except ValueError:
+            return e.code, {}
+
+
+def check_web_api():
+    """13.2: the web UI's own endpoints answer (battery, map, nav status, video, capture)."""
+    st, bat = web_json('/battery')
+    record('13.2', 'web', 'battery reading', 'PASS' if bat.get('voltage') else 'FAIL',
+           f"{bat.get('voltage')} V, level {bat.get('level')}, charging {bat.get('charging')}",
+           'a voltage')
+    st, nav = web_json('/nav_status')
+    record('13.2', 'web', 'navigation status',
+           'PASS' if st == 200 and 'running' in nav else 'FAIL',
+           f"running {nav.get('running')}, saved map {nav.get('has_map')}", 'HTTP 200')
+    st, meta = web_json('/map_meta')
+    record('13.2', 'web', 'map metadata endpoint', 'PASS' if st == 200 else 'FAIL',
+           f"{meta.get('width', 0)} x {meta.get('height', 0)} cells" if meta
+           else 'no live map (fine when no SLAM or Nav2 runs)', 'HTTP 200')
+    frame = b''
+    try:
+        with urllib.request.urlopen(WEB + '/stream.mjpg', timeout=10) as r:
+            end = time.monotonic() + 8
+            while time.monotonic() < end and b'\xff\xd9' not in frame[frame.find(b'\xff\xd8'):]:
+                chunk = r.read(4096)
+                if not chunk:
+                    break
+                frame += chunk
+    except Exception as e:  # noqa: B902 - any stream failure is a FAIL row
+        frame = f'{type(e).__name__}: {e}'.encode()
+    soi = frame.find(b'\xff\xd8')
+    got = soi >= 0 and b'\xff\xd9' in frame[soi:]
+    record('13.2', 'web', 'camera video stream', 'PASS' if got else 'FAIL',
+           'a full JPEG frame' if got else frame[:80].decode(errors='replace') or 'no data',
+           'a JPEG frame within 8 s')
+    st, cap = web_json('/capture', post=True, timeout=15)
+    if cap.get('ok'):
+        photo = Path(cap['dir']) / cap['filename']
+        try:
+            photo.unlink()
+            note = 'test photo deleted'
+        except OSError as e:
+            note = f'could not delete {photo}: {e}'
+        record('13.2', 'web', 'capture a photo', 'PASS', f"{cap['filename']}, {note}")
+    else:
+        record('13.2', 'web', 'capture a photo', 'FAIL', cap.get('error', f'HTTP {st}'))
+    record('13.3', 'web', 'teleop and grab buttons', 'SKIP', 'they move the robot: check by hand')
+
+
+def check_nav():
+    """12: Nav2 with AMCL on the saved map, started through the web UI; nothing is sent a goal."""
+    st, nav = web_json('/nav_status')
+    if nav.get('running') == 'mapping':
+        record('12', 'nav', 'Nav2 + AMCL', 'SKIP', 'mapping is running; not interrupting it')
+        return
+    if not nav.get('has_map'):
+        record('12', 'nav', 'Nav2 + AMCL', 'SKIP', 'no saved map (~/maps/jetank_map)')
+        return
+    started = nav.get('running') != 'navigation'
+    if started:
+        st, r = web_json('/start_navigation', post=True, timeout=60)
+        record('12.1', 'nav', 'start Nav2 on the saved map', 'PASS' if st == 200 else 'FAIL',
+               r.get('msg', f'HTTP {st}'))
+        if st != 200:
+            return
+    try:
+        pose, end = {}, time.monotonic() + 90
+        while time.monotonic() < end and not pose.get('available'):
+            time.sleep(2)
+            pose = web_json('/robot_pose')[1]
+        record('12.2', 'nav', 'AMCL publishes a pose', 'PASS' if pose.get('available') else 'FAIL',
+               f"x {pose['x']:.2f} y {pose['y']:.2f}, covariance {pose['cov']:.2f}"
+               + ('' if pose.get('converged') else ' (not converged yet)')
+               if pose.get('available') else 'no /amcl_pose in 90 s', 'a pose')
+        m = pixi_py(['mapstat', '20'], timeout=60)
+        record('12.3', 'nav', 'map loaded and TF map → base_footprint',
+               'PASS' if m.get('ok') and m.get('tf_map_base') else 'FAIL',
+               (f"{m['width']} x {m['height']} cells, {m['known']} known, TF "
+                + ('resolves' if m.get('tf_map_base') else 'missing'))
+               if m.get('ok') else m.get('error', 'no /map'), 'a map and the TF')
+    finally:
+        if started:
+            web_json('/stop_nav', post=True, timeout=30)
 
 
 def mock_grasp(logdir):
@@ -685,7 +829,7 @@ def confirm(question):
         return False
     try:
         return input(f'\n  >>> {question} Type yes to continue: ').strip().lower() == 'yes'
-    except EOFError:
+    except (EOFError, OSError):
         return False
 
 
@@ -728,6 +872,170 @@ def check_motion(args):
         motor_test()
     else:
         record('5a.2', 'base', 'DC motor test', 'SKIP', 'not confirmed')
+    guided_imu_tilt()
+    guided_slam()
+
+
+# ----------------------------------------------------------------------------- guided steps
+def vec_angle_deg(a, b):
+    """Angle between two 3-vectors in degrees."""
+    import math
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(x * x for x in b))
+    c = sum(x * y for x, y in zip(a, b)) / (na * nb)
+    return math.degrees(math.acos(max(-1.0, min(1.0, c))))
+
+
+def imu_mount_rpy(a_rest, a_tilt):
+    """
+    URDF rpy of imu_link in the base frame from two accelerometer means.
+
+    ``a_rest``: robot flat; the reading points up, so it is base +z in sensor
+    axes. ``a_tilt``: front lifted; the reading gains a component along base
+    +x. Returns (roll, pitch, yaw) in rad, or None when the tilt is under 8°.
+    """
+    import math
+
+    def unit(v):
+        n = math.sqrt(sum(x * x for x in v))
+        return [x / n for x in v]
+    up = unit(a_rest)
+    if vec_angle_deg(a_rest, a_tilt) < 8:
+        return None
+    d = sum(x * y for x, y in zip(a_tilt, up))
+    fwd = unit([t - d * u for t, u in zip(a_tilt, up)])
+    left = [up[1] * fwd[2] - up[2] * fwd[1], up[2] * fwd[0] - up[0] * fwd[2],
+            up[0] * fwd[1] - up[1] * fwd[0]]
+    r = [fwd, left, up]          # rows: base axes in sensor coordinates = R(base <- imu)
+    return (math.atan2(r[2][1], r[2][2]),
+            math.atan2(-r[2][0], math.hypot(r[2][1], r[2][2])),
+            math.atan2(r[1][0], r[0][0]))
+
+
+def guided_imu_tilt():
+    """9.4 by hand: robot flat, then front lifted; derive the IMU mount and compare the URDF."""
+    if not confirm('IMU step: robot on a flat floor, nobody touching it?'):
+        record('9.4', 'imu', 'IMU mount by tilting', 'SKIP', 'not confirmed')
+        return
+    rest = pixi_py(['accel', '3'], timeout=60)
+    if not rest.get('ok'):
+        record('9.4', 'imu', 'IMU mount by tilting', 'FAIL', rest.get('error', 'no IMU'))
+        return
+    if not confirm('Lift the FRONT of the robot about 20-30° and hold it still.'
+                   ' Keep holding 5 s after typing yes.'):
+        record('9.4', 'imu', 'IMU mount by tilting', 'SKIP', 'not confirmed')
+        return
+    tilt = pixi_py(['accel', '3'], timeout=60)
+    print('  >>> You can put it down.', flush=True)
+    rpy = imu_mount_rpy(rest['mean'], tilt.get('mean', rest['mean']))
+    if rpy is None:
+        record('9.4', 'imu', 'IMU mount by tilting', 'FAIL',
+               f"tilt only {vec_angle_deg(rest['mean'], tilt.get('mean', rest['mean'])):.0f}°",
+               '≥ 8°: lift the front higher')
+        return
+    text = ' '.join(f'{v:.4f}' for v in rpy)
+    rot = rest.get('rot_base_imu')
+    if rot is None:
+        record('9.4', 'imu', 'IMU mount by tilting', 'WARN',
+               f'measured rpy {text}; no URDF TF to compare', 'robot_state_publisher running')
+        return
+
+    def to_base(v):
+        return [sum(rot[r][c] * v[c] for c in range(3)) for r in range(3)]
+    s1 = ' (forward assumes the arm base S1 at 0)' if rest.get('rot_frame') == 'S1_link' else ''
+    up_err = vec_angle_deg(to_base(rest['mean']), (0, 0, 1))
+    lift = [t - r for t, r in zip(tilt['mean'], rest['mean'])]
+    fwd_err = vec_angle_deg(to_base(lift), (1, 0, 0))
+    ok = up_err <= 15 and fwd_err <= 25
+    record('9.4', 'imu', 'IMU mount by tilting', 'PASS' if ok else 'WARN',
+           f'URDF off by {up_err:.0f}° (up) and {fwd_err:.0f}° (forward); '
+           f'measured imu_joint rpy="{text}"{s1}',
+           'up ≤ 15°, forward ≤ 25°; else put the measured rpy in components/imu.xacro')
+
+
+def guided_slam():
+    """11 by hand: start SLAM through the web UI, you drive round, the map must grow."""
+    if ENV['ROS_DOMAIN_ID'] == PRIVATE_DOMAIN:
+        record('11', 'slam', 'SLAM mapping', 'SKIP',
+               'this run started its own stack, whose web UI cannot drive; use pixi run bringup')
+        return
+    st, nav = web_json('/nav_status')
+    if st != 200:
+        record('11', 'slam', 'SLAM mapping', 'SKIP', 'web UI not answering')
+        return
+    if nav.get('running') == 'navigation':
+        record('11', 'slam', 'SLAM mapping', 'SKIP', 'navigation is running; stop it first')
+        return
+    if not confirm('SLAM step: start mapping now (the saved map is NOT touched)?'):
+        record('11', 'slam', 'SLAM mapping', 'SKIP', 'not confirmed')
+        return
+    started = nav.get('running') != 'mapping'
+    if started:
+        st, r = web_json('/start_mapping', post=True, timeout=60)
+        if st != 200:
+            record('11.1', 'slam', 'start SLAM', 'FAIL', r.get('msg', f'HTTP {st}'))
+            return
+    try:
+        first = pixi_py(['mapstat', '40'], timeout=90)
+        record('11.1', 'slam', 'SLAM publishes a map', 'PASS' if first.get('ok') else 'FAIL',
+               f"{first.get('known', 0)} known cells, TF map → base_footprint "
+               + ('resolves' if first.get('tf_map_base') else 'missing')
+               if first.get('ok') else 'no /map in 40 s', 'a map')
+        if not first.get('ok'):
+            return
+        if not confirm('Drive the robot round the room with the web UI (map view shows the'
+                       ' map), then come back. Done?'):
+            record('11.2', 'slam', 'map grows while driving', 'SKIP', 'not confirmed')
+            return
+        last = pixi_py(['mapstat', '20'], timeout=60)
+        grow = last.get('known', 0) / max(1, first['known'])
+        record('11.2', 'slam', 'map grows while driving',
+               'PASS' if last.get('ok') and grow >= 1.2 and last.get('tf_map_base') else 'FAIL',
+               f"{first['known']} → {last.get('known', 0)} known cells (x{grow:.1f}), TF "
+               + ('resolves' if last.get('tf_map_base') else 'missing'),
+               '≥ x1.2 and the TF')
+        record('11.3', 'slam', 'map looks right', 'INFO',
+               'check the web map view by eye: walls straight, no doubled rooms')
+    finally:
+        if started:
+            web_json('/stop_nav', post=True, timeout=30)
+
+
+# ----------------------------------------------------------------------------- thermal
+def read_temps():
+    """Return {zone type: °C} for the THERMAL_ZONES that can be read now."""
+    out = {}
+    for zone in Path('/sys/class/thermal').glob('thermal_zone*'):
+        try:
+            kind = (zone / 'type').read_text().strip()
+            if kind in THERMAL_ZONES:
+                out[kind] = int((zone / 'temp').read_text()) / 1000
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def check_thermal(minutes):
+    """15.4: log the Jetson temperatures for a while with the stack running."""
+    section(f'Thermal ({minutes:g} min, stack running)')
+    peak, end, next_note = {}, time.monotonic() + minutes * 60, 0.0
+    while time.monotonic() < end:
+        for k, v in read_temps().items():
+            peak[k] = max(peak.get(k, v), v)
+        if time.monotonic() >= next_note:
+            left = (end - time.monotonic()) / 60
+            print('  …' + ', '.join(f'{k.split("-")[0]} {v:.0f} °C' for k, v in sorted(
+                read_temps().items())) + f'  ({left:.0f} min left)', flush=True)
+            next_note = time.monotonic() + 60
+        time.sleep(5)
+    if not peak:
+        record('15.4', 'thermal', 'temperatures', 'FAIL', 'no thermal zone readable')
+        return
+    hot = max(peak.values())
+    record('15.4', 'thermal', f'peak temperature over {minutes:g} min',
+           'PASS' if hot < THERMAL_WARN_C else 'WARN' if hot < THERMAL_FAIL_C else 'FAIL',
+           ', '.join(f'{k} {v:.0f} °C' for k, v in sorted(peak.items())),
+           f'< {THERMAL_WARN_C:.0f} °C (throttling starts at 99 °C)')
 
 
 def load_motor_params(path=None):
@@ -749,6 +1057,7 @@ def load_motor_params(path=None):
             out[key] = float(found[key])
         except (KeyError, TypeError, ValueError):
             pass
+    out['use_imu_yaw'] = str(found.get('use_imu_yaw', '')).lower() == 'true'
     return out
 
 
@@ -804,7 +1113,8 @@ def motor_case(name, lin, ang, params):
     seconds = 1.5
     cmd = [PIXI, 'run', '-q', 'python', str(HERE / 'robot_check_ros.py'), 'pubtest',
            str(lin), str(ang), str(seconds)]
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True,
                          env=ENV, cwd=WS, start_new_session=True)
     snaps, result = {'before': motor_snapshot()}, {}
     try:
@@ -865,9 +1175,14 @@ def motor_case(name, lin, ang, params):
     else:
         yaw = result.get('yaw_change', 0)
         ok = yaw * ang > 0 and abs(yaw) > min_yaw
-        record('5a.5', 'base', f'odometry integrates {name}', 'PASS' if ok else 'FAIL',
-               f'{yaw:+.2f} rad (open-loop, from the command)',
-               f'|yaw| > {min_yaw:.2f} rad, same sign')
+        if params.get('use_imu_yaw') and not ok:
+            # IMU yaw: tracks off the ground do not turn the robot, so ~0 is correct.
+            record('5a.5', 'base', f'odometry integrates {name}', 'INFO',
+                   f'{yaw:+.2f} rad (IMU yaw; robot does not turn with tracks off the ground)',
+                   'check turns on the floor: base_calib.py verify')
+        else:
+            record('5a.5', 'base', f'odometry integrates {name}', 'PASS' if ok else 'FAIL',
+                   f'{yaw:+.2f} rad', f'|yaw| > {min_yaw:.2f} rad, same sign')
     return steady
 
 
@@ -897,17 +1212,17 @@ def motor_test():
 
 
 # ----------------------------------------------------------------------------- not automated
-def not_automated():
-    """List the plan phases this script cannot judge yet, so a green run is not over-read."""
-    section('Not automated yet (see plans/sim2real-test-plan.md)')
-    for cid, name, why in [
-        ('6.6', 'sock segmentation on a real sock', 'needs a sock in view and a detector model'),
-        ('7–8', 'approach + grasp pipeline, full pick', 'needs detector model; blockers B2/B4'),
-        ('9.4', 'IMU mounting by tilting the robot', 'needs a person to tilt the robot'),
-        ('11', 'SLAM mapping', 'needs driving round a room'),
-        ('12', 'Nav2 + AMCL', 'needs a saved map'),
-        ('13.2', 'web teleop, map view, capture, grab', 'browser-side, manual'),
-        ('15.4', 'thermal under 20 min load', 'long run, manual'),
+def not_automated(args):
+    """List the plan phases this run did not judge, so a green run is not over-read."""
+    section('Not checked in this run (see plans/sim2real-test-plan.md)')
+    optional = [] if args.motion else [
+        ('9.4', 'IMU mount by tilting the robot', 'guided step: run with --motion'),
+        ('11', 'SLAM mapping while you drive', 'guided step: run with --motion')]
+    if not args.thermal:
+        optional.append(('15.4', 'thermal under 20 min load', 'run with --thermal'))
+    for cid, name, why in optional + [
+        ('6.6', 'sock segmentation on a real sock', 'no segmentation model yet'),
+        ('7–8', 'approach + grasp pipeline, full pick', 'F11; blockers B2/B4'),
     ]:
         record(cid, 'manual', name, 'SKIP', why)
 
@@ -922,11 +1237,13 @@ def main():
                     help='also run the full colcon test suite (slow)')
     ap.add_argument('--quick', action='store_true', help='skip the mock grasp')
     ap.add_argument('--no-ros', action='store_true', help='hardware and software layers only')
+    ap.add_argument('--thermal', type=float, nargs='?', const=20.0, metavar='MINUTES',
+                    help='also log temperatures with the stack running (default 20 min)')
     ap.add_argument('--report-dir', default=str(Path.home() / 'jetank_checks'))
     args = ap.parse_args()
 
-    if args.motion and args.no_ros:
-        ap.error('--motion needs the ROS layer; drop --no-ros')
+    if args.no_ros and (args.motion or args.thermal):
+        ap.error('--motion and --thermal need the ROS layer; drop --no-ros')
     if args.motion:
         if not sys.stdin.isatty():
             ap.error('--motion needs an interactive terminal for the typed confirmations')
@@ -958,10 +1275,12 @@ def main():
         layers.append((lambda a: check_ros(a, logdir), 'R', 'ros'))
         if args.motion:
             layers.append((check_motion, 'M', 'motion'))
+        if args.thermal:
+            layers.append((lambda a: check_thermal(a.thermal), 'T', 'thermal'))
     try:
         for fn, cid, part in layers:
             guarded(cid, part, f'{part} layer')(fn)(args)
-        not_automated()
+        not_automated(args)
     except KeyboardInterrupt:
         print('\n  interrupted — stopping what this run started', flush=True)
         record('X', 'run', 'run interrupted', 'FAIL', 'stopped early')
